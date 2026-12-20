@@ -23,14 +23,51 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Check signing secrets
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            mkdir -p "$RUNNER_TEMP/keystore"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/keystore/fuelsense-release.jks"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: **RELEASE** (permanent keystore)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: **DEBUG** (missing one or more GitHub Secrets: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Add all 4 secrets so future updates install on top seamlessly." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Rename APK with version
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FuelSenseGR-v1.apk
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/keystore/fuelsense-release.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/FuelSenseGR-v4-release.apk
 
-      - name: Upload APK Artifact
+      - name: Upload Signed Release APK
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: FuelSenseGR-v1-APK
-          path: app/build/outputs/apk/debug/FuelSenseGR-v1.apk
+          name: FuelSenseGR-v4-release-APK
+          path: app/build/outputs/apk/release/FuelSenseGR-v4-release.apk
+
+      - name: Build Debug APK (fallback without secrets)
+        if: steps.signing.outputs.enabled != 'true'
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FuelSenseGR-v4-debug.apk
+
+      - name: Upload Debug APK
+        if: steps.signing.outputs.enabled != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FuelSenseGR-v4-debug-APK
+          path: app/build/outputs/apk/debug/FuelSenseGR-v4-debug.apk

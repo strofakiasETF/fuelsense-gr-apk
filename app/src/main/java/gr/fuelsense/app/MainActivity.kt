@@ -2,8 +2,11 @@ package gr.fuelsense.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.location.Location
 import android.location.LocationManager
 import android.os.Bundle
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -163,7 +167,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.1", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.2", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -236,6 +240,7 @@ fun FuelSenseApp() {
                         cheapestPrice = cheapestPrice,
                         tankLiters = tankLiters,
                         forecast2dDelta = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL,
+                        onOpenMaps = { openStationInGoogleMaps(context, quote.station) },
                         onEditManual = { editingStation = quote },
                         onDelete = {
                             val updated = stations.filterNot { it.id == quote.station.id }
@@ -433,12 +438,44 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
     }
 }
 
+private fun openStationInGoogleMaps(context: Context, station: SavedStation) {
+    val label = Uri.encode("${station.brand} ${station.address}".trim())
+    val hasCoords = station.lat != 0.0 && station.lon != 0.0
+    val geoUri = if (hasCoords) {
+        Uri.parse("geo:${station.lat},${station.lon}?q=${station.lat},${station.lon}($label)")
+    } else {
+        Uri.parse("geo:0,0?q=$label")
+    }
+    val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+        setPackage("com.google.android.apps.maps")
+    }
+    try {
+        context.startActivity(mapsIntent)
+    } catch (_: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+        } catch (_: Exception) {
+            val webUrl = if (hasCoords) {
+                "https://www.google.com/maps/search/?api=1&query=${station.lat},${station.lon}"
+            } else {
+                "https://www.google.com/maps/search/?api=1&query=$label"
+            }
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
+            } catch (_: Exception) {
+                // No browser or maps app available
+            }
+        }
+    }
+}
+
 @Composable
 private fun StationGlassCard(
     quote: LiveStationQuote,
     cheapestPrice: Double?,
     tankLiters: Double,
     forecast2dDelta: Double?,
+    onOpenMaps: () -> Unit,
     onEditManual: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -454,7 +491,10 @@ private fun StationGlassCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpenMaps() },
         shape = RoundedCornerShape(16.dp),
         color = GlassCard,
         border = BorderStroke(1.dp, borderCol)
@@ -472,7 +512,7 @@ private fun StationGlassCard(
                 ) {
                     BrandLogoBadge(
                         brand = quote.station.brand,
-                        size = 42.dp
+                        badgeSize = 42.dp
                     )
                     Column {
                         Text(
@@ -545,6 +585,14 @@ private fun StationGlassCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenMaps, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = "Άνοιγμα στο Google Maps",
+                            tint = AccentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     IconButton(onClick = onEditManual, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = Icons.Default.Edit,
@@ -1035,7 +1083,7 @@ private fun AddStationDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    BrandLogoBadge(brand = c.brand, size = 36.dp)
+                                    BrandLogoBadge(brand = c.brand, badgeSize = 36.dp)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(c.brand, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                         Text(c.address, color = TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
