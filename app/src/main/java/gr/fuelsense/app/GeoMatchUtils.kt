@@ -96,7 +96,7 @@ object GeoMatchUtils {
     }
 
     /**
-     * Άτονο, case-insensitive, multi-word φίλτρο (π.χ. "θρακομακεδόνων 138" ή "εκο 138" -> βρίσκει EKO Λ. ΘΡΑΚΟΜΑΚΕΔΟΝΩΝ 138).
+     * Άτονο, case-insensitive, multi-word φίλτρο (π.χ. "σταδίου 10" ή "εκο" -> βρίσκει EKO ΣΤΑΔΙΟΥ 10).
      */
     fun matchesSearchQuery(query: String, brand: String, address: String): Boolean {
         val cleanQuery = stripAccentsUpper(query)

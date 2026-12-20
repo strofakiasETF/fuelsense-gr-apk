@@ -13,44 +13,7 @@ object StationStore {
     private const val KEY_MANUAL_QUOTES = "manual_quotes_json"
     private const val KEY_CACHED_QUOTES = "cached_quotes_json"
 
-    private val KNOWN_FUELMAP_BY_DEIXTO = mapOf(
-        "11902" to "58389a9bfd99c606bbec84b54f0e2fd8",
-        "13060" to "ef167732ba11ce3b97ec58d7fd7285f5",
-        "11927" to "7a7660e12f0d785e755755b03f23d72c"
-    )
-
-    val DEFAULT_STATIONS = listOf(
-        SavedStation(
-            id = "11902",
-            deixtoId = "11902",
-            fuelmapId = "58389a9bfd99c606bbec84b54f0e2fd8",
-            brand = "AVIN",
-            label = "AVIN — Θρακομακεδόνων 125",
-            address = "ΛΕΩΦ. ΘΡΑΚΟΜΑΚΕΔΟΝΩΝ 125",
-            lat = 38.1205281,
-            lon = 23.7763152
-        ),
-        SavedStation(
-            id = "13060",
-            deixtoId = "13060",
-            fuelmapId = "ef167732ba11ce3b97ec58d7fd7285f5",
-            brand = "BP",
-            label = "BP — Θρακομακεδόνων 250",
-            address = "ΘΡΑΚΟΜΑΚΕΔΟΝΩΝ 250 ΑΧΑΡΝΕΣ",
-            lat = 38.1034179,
-            lon = 23.7567999
-        ),
-        SavedStation(
-            id = "11927",
-            deixtoId = "11927",
-            fuelmapId = "7a7660e12f0d785e755755b03f23d72c",
-            brand = "AVIN",
-            label = "AVIN — Λεωφ. Κύμης (Ολ. Χωριό)",
-            address = "Ν. ΛΕΩΦΟΡΟΣ ΚΥΜΗΣ (ΕΙΣΟΔΟΣ ΟΛΥΜΠΙΑΚΟΥ ΧΩΡΙΟΥ)",
-            lat = 38.0857171,
-            lon = 23.7527140
-        )
-    )
+    val DEFAULT_STATIONS: List<SavedStation> = emptyList()
 
     fun loadTankLiters(context: Context): Double {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -75,9 +38,7 @@ object StationStore {
                 val deixtoId = o.optString("deixtoId", "").ifBlank {
                     if (id.startsWith("fm_")) null else id
                 }
-                val fuelmapId = o.optString("fuelmapId", "").ifBlank {
-                    deixtoId?.let { KNOWN_FUELMAP_BY_DEIXTO[it] }
-                }
+                val fuelmapId = o.optString("fuelmapId", "").ifBlank { null }
                 list.add(
                     SavedStation(
                         id = id,
@@ -86,12 +47,12 @@ object StationStore {
                         brand = o.optString("brand", ""),
                         label = o.optString("label", ""),
                         address = o.optString("address", ""),
-                        lat = o.optDouble("lat", 38.114),
-                        lon = o.optDouble("lon", 23.754)
+                        lat = o.optDouble("lat", 0.0),
+                        lon = o.optDouble("lon", 0.0)
                     )
                 )
             }
-            if (list.isEmpty()) DEFAULT_STATIONS else list
+            list
         } catch (_: Exception) {
             DEFAULT_STATIONS
         }
