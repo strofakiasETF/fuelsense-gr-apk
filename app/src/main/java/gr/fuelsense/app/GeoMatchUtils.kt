@@ -75,15 +75,15 @@ object GeoMatchUtils {
             b.contains("SHELL") || b.contains("ΣΕΛ") -> "SHELL"
             b.contains("EKO") || b.contains("ΕΚΟ") -> "EKO"
             b.contains("BP") || b.contains("ΒΡ") -> "BP"
-            b.contains("AEGEAN") -> "AEGEAN"
-            b.contains("REVOIL") -> "REVOIL"
-            b.contains("JETOIL") -> "JETOIL"
+            b.contains("AEGEAN") || b.contains("ΑΙΓΑΙ") -> "AEGEAN"
+            b.contains("REVOIL") || b.contains("ΡΕΒΟΙΛ") -> "REVOIL"
+            b.contains("JETOIL") || b.contains("ΤΖΕΤ") -> "JETOIL"
             b.contains("ETEKA") || b.contains("ΕΤΕΚΑ") -> "ETEKA"
             b.contains("CYCLON") -> "CYCLON"
             b.contains("KAOIL") -> "KAOIL"
             b.contains("SILK") -> "SILK"
             b.contains("CORAL") -> "SHELL"
-            b.contains("ΑΝΕΞΑΡΤ") || b.contains("INDEP") || b.contains("ΑΠ ") -> "INDEPENDENT"
+            b.contains("ΑΝΕΞΑΡΤ") || b.contains("INDEP") || b.contains("ΑΠ ") || b == "ΑΠ" -> "INDEPENDENT"
             else -> b.replace(Regex("""[^A-Z0-9Α-Ω]"""), "")
         }
     }
@@ -93,6 +93,29 @@ object GeoMatchUtils {
         val nb = normalizeBrand(b)
         if (na.isBlank() || nb.isBlank()) return false
         return na == nb || na.contains(nb) || nb.contains(na)
+    }
+
+    /**
+     * Άτονο, case-insensitive, multi-word φίλτρο (π.χ. "θρακομακεδόνων 138" ή "εκο 138" -> βρίσκει EKO Λ. ΘΡΑΚΟΜΑΚΕΔΟΝΩΝ 138).
+     */
+    fun matchesSearchQuery(query: String, brand: String, address: String): Boolean {
+        val cleanQuery = stripAccentsUpper(query)
+        if (cleanQuery.isBlank()) return true
+        val tokens = cleanQuery.split(Regex("""[\s,./\-]+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+
+        val normBrand = normalizeBrand(brand)
+        val haystack = buildString {
+            append(stripAccentsUpper(brand))
+            append(' ')
+            append(normBrand)
+            append(' ')
+            append(stripAccentsUpper(address))
+        }
+
+        return tokens.all { tok ->
+            haystack.contains(tok) || (tok.length >= 2 && normBrand.contains(normalizeBrand(tok)))
+        }
     }
 
     fun extractStreetNumbers(address: String): Set<String> {

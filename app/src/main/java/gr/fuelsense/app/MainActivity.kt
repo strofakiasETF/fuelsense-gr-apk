@@ -1,21 +1,34 @@
 package gr.fuelsense.app
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -27,10 +40,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -146,7 +163,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.1", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -451,13 +468,11 @@ private fun StationGlassCard(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.LocalGasStation,
-                        contentDescription = null,
-                        tint = if (isCheapest) AccentGreen else AccentBlue,
-                        modifier = Modifier.size(20.dp)
+                    BrandLogoBadge(
+                        brand = quote.station.brand,
+                        size = 42.dp
                     )
                     Column {
                         Text(
@@ -551,7 +566,8 @@ private fun StationGlassCard(
 
             if (quote.priceEur != null) {
                 val tankCost = quote.priceEur * tankLiters
-                val diffFromCheapest = if (cheapestPrice != null) (quote.priceEur - cheapestPrice) * tankLiters else 0.0
+                val diffFromCheapestPerL = if (cheapestPrice != null) (quote.priceEur - cheapestPrice) else 0.0
+                val diffFromCheapest = diffFromCheapestPerL * tankLiters
                 val diffText = if (isCheapest) {
                     "Φθηνότερο · ${tankLiters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
                 } else {
@@ -565,7 +581,9 @@ private fun StationGlassCard(
                     fontWeight = if (isCheapest) FontWeight.Medium else FontWeight.Normal
                 )
 
-                if ((quote.ageHours ?: 0.0) >= 24.0 && (forecast2dDelta ?: 0.0) >= 0.004) {
+                // Η ένδειξη «Ευκαιρία» εμφανίζεται μόνο αν το πρατήριο είναι το φθηνότερο ή έως +0,015 €/L από το φθηνότερο
+                val isCompetitive = cheapestPrice == null || diffFromCheapestPerL <= 0.015
+                if (isCompetitive && (quote.ageHours ?: 0.0) >= 24.0 && (forecast2dDelta ?: 0.0) >= 0.004) {
                     Text(
                         text = "Ευκαιρία: παλιά τιμή (>24ώ) ενώ η αγορά ανεβαίνει — πρόλαβέ την σήμερα.",
                         color = AccentAmber,
@@ -660,41 +678,68 @@ private fun ManualPriceDialog(
     )
 }
 
+@SuppressLint("MissingPermission")
+private fun getLastKnownDeviceLocation(context: Context): Pair<Double, Double>? {
+    val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!hasFine && !hasCoarse) return null
+
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val providers = listOf(
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+        LocationManager.PASSIVE_PROVIDER
+    )
+    var best: Location? = null
+    for (p in providers) {
+        val loc = try {
+            lm.getLastKnownLocation(p)
+        } catch (_: Exception) {
+            null
+        }
+        if (loc != null && (best == null || loc.time > best.time)) {
+            best = loc
+        }
+    }
+    return best?.let { it.latitude to it.longitude }
+}
+
+private enum class SearchSortMode { DISTANCE, PRICE }
+
 @Composable
 private fun AddStationDialog(
     existingStations: List<SavedStation>,
     onDismiss: () -> Unit,
     onAdd: (NearbyStationCandidate) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var inputText by remember { mutableStateOf("38.114, 23.754") }
+
+    val defaultCenterLat = existingStations.map { it.lat }.average().takeIf { !it.isNaN() } ?: 38.114
+    val defaultCenterLon = existingStations.map { it.lon }.average().takeIf { !it.isNaN() } ?: 23.754
+
+    var inputText by remember { mutableStateOf("") }
     var filterText by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(SearchSortMode.DISTANCE) }
     var candidates by remember { mutableStateOf<List<NearbyStationCandidate>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf("Επικόλλησε Google Maps link (και σύντομο maps.app.goo.gl) ή συντεταγμένες.") }
+    var statusMsg by remember { mutableStateOf("Αναζήτηση κοντά στα αποθηκευμένα πρατήριά σου...") }
 
     val existingDeixto = existingStations.mapNotNull { it.deixtoId }.toSet()
     val existingFm = existingStations.mapNotNull { it.fuelmapId }.toSet()
 
-    fun doSearch() {
+    fun runNearbySearch(lat: Double, lon: Double, areaLabel: String) {
         scope.launch {
             searching = true
-            statusMsg = "Ανάλυση τοποθεσίας..."
-            val coords = FuelGrClient.resolveGoogleMapsInput(inputText)
-            if (coords == null) {
-                statusMsg = "Δεν βρέθηκαν συντεταγμένες. Δοκίμασε Google Maps link ή '38.114, 23.754'."
-                searching = false
-                return@launch
-            }
-            statusMsg = "Αναζήτηση σε deixto.gr + fuelmap.gr (${String.format(Locale.US, "%.4f, %.4f", coords.first, coords.second)})..."
+            statusMsg = "Αναζήτηση σε deixto.gr + fuelmap.gr ($areaLabel)..."
             try {
-                val res = DualPriceRepository.searchNearbyMerged(coords.first, coords.second)
+                val res = DualPriceRepository.searchNearbyMerged(lat, lon)
                     .filterNot { c ->
                         (c.deixtoId != null && c.deixtoId in existingDeixto) ||
                             (c.fuelmapId != null && c.fuelmapId in existingFm)
                     }
                 candidates = res
-                statusMsg = "Βρέθηκαν ${res.size} διαθέσιμα πρατήρια. Πάτα ένα για προσθήκη."
+                statusMsg = "Περιοχή: $areaLabel · βρέθηκαν ${res.size} πρατήρια."
             } catch (e: Exception) {
                 statusMsg = "Σφάλμα αναζήτησης: ${e.message}"
             }
@@ -702,86 +747,316 @@ private fun AddStationDialog(
         }
     }
 
-    LaunchedEffect(Unit) { doSearch() }
+    fun doSmartSearch(queryOverride: String? = null) {
+        val q = (queryOverride ?: inputText).trim()
+        if (q.isBlank()) {
+            runNearbySearch(defaultCenterLat, defaultCenterLon, "Κοντά στα δικά μου")
+            return
+        }
+        scope.launch {
+            searching = true
+            statusMsg = "Εύρεση τοποθεσίας για «$q»..."
+            val resolved = PlaceGeocoder.resolveInput(q)
+            if (resolved == null) {
+                statusMsg = "Δεν βρέθηκε η τοποθεσία. Δοκίμασε περιοχή (π.χ. «Κηφισιά»), Google Maps link ή «38.114, 23.754»."
+                searching = false
+                return@launch
+            }
+            runNearbySearch(resolved.lat, resolved.lon, resolved.label)
+        }
+    }
 
-    AlertDialog(
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            val loc = getLastKnownDeviceLocation(context)
+            if (loc != null) {
+                inputText = String.format(Locale.US, "%.4f, %.4f", loc.first, loc.second)
+                runNearbySearch(loc.first, loc.second, "Η τοποθεσία μου")
+            } else {
+                statusMsg = "Δεν βρέθηκε πρόσφατο σήμα GPS. Ενεργοποίησε την Τοποθεσία ή γράψε περιοχή."
+            }
+        } else {
+            statusMsg = "Δεν δόθηκε άδεια τοποθεσίας. Μπορείς να γράψεις απλώς περιοχή ή διεύθυνση."
+        }
+    }
+
+    fun searchNearMe() {
+        val loc = getLastKnownDeviceLocation(context)
+        if (loc != null) {
+            inputText = String.format(Locale.US, "%.4f, %.4f", loc.first, loc.second)
+            runNearbySearch(loc.first, loc.second, "Η τοποθεσία μου")
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runNearbySearch(defaultCenterLat, defaultCenterLon, "Κοντά στα δικά μου")
+    }
+
+    val filtered = remember(candidates, filterText, sortMode) {
+        val matched = candidates.filter { c ->
+            GeoMatchUtils.matchesSearchQuery(filterText, c.brand, c.address)
+        }
+        when (sortMode) {
+            SearchSortMode.DISTANCE -> matched.sortedWith(
+                compareBy<NearbyStationCandidate> { it.distanceKm ?: 999.0 }
+                    .thenBy { it.previewPrice95 ?: 99.0 }
+            )
+            SearchSortMode.PRICE -> matched.sortedWith(
+                compareBy<NearbyStationCandidate> { it.previewPrice95 ?: 99.0 }
+                    .thenBy { it.distanceKm ?: 999.0 }
+            )
+        }
+    }
+
+    val quickAreas = listOf(
+        "Αχαρνές" to (38.0835 to 23.7350),
+        "Κηφισιά" to (38.0744 to 23.8111),
+        "Μαρούσι" to (38.0561 to 23.8050),
+        "Αθήνα" to (37.9838 to 23.7275),
+        "Θεσσαλονίκη" to (40.6401 to 22.9444)
+    )
+
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF151C2F),
-        title = { Text("Προσθήκη Πρατηρίου", color = TextPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 680.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF151C2F),
+            border = BorderStroke(1.dp, GlassBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Προσθήκη Πρατηρίου",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Κλείσιμο", tint = TextSecondary)
+                    }
+                }
+
+                // 1. Smart search field (Area / Address / Maps link / Coords)
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    label = { Text("Google Maps link ή lat, lon", fontSize = 12.sp) },
+                    label = { Text("Περιοχή, διεύθυνση ή Google Maps link", fontSize = 12.sp) },
+                    placeholder = { Text("π.χ. Κηφισιά, Θρακομακεδόνων 138...", fontSize = 12.sp, color = TextSecondary) },
                     singleLine = true,
+                    trailingIcon = {
+                        if (inputText.isNotBlank()) {
+                            IconButton(onClick = { inputText = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Καθαρισμός", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { doSmartSearch() }),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { doSearch() }, enabled = !searching) {
+
+                // 2. Search + GPS buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { doSmartSearch() },
+                        enabled = !searching,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Αναζήτηση")
+                        Text("Αναζήτηση", fontSize = 13.sp)
                     }
-                    OutlinedTextField(
-                        value = filterText,
-                        onValueChange = { filterText = it },
-                        label = { Text("Φίλτρο οδού/μάρκας", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Text(statusMsg, color = TextSecondary, fontSize = 11.sp)
-
-                val filtered = candidates.filter {
-                    filterText.isBlank() ||
-                        it.brand.contains(filterText, ignoreCase = true) ||
-                        it.address.contains(filterText, ignoreCase = true)
+                    OutlinedButton(
+                        onClick = { searchNearMe() },
+                        enabled = !searching,
+                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.6f))
+                    ) {
+                        Icon(Icons.Default.MyLocation, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Κοντά μου", color = AccentBlue, fontSize = 13.sp)
+                    }
                 }
 
-                LazyColumn(
+                // 3. Quick area chips
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(filtered, key = { it.key }) { c ->
+                    quickAreas.forEach { (areaName, coords) ->
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = GlassCard,
                             border = BorderStroke(1.dp, GlassBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onAdd(c) }
+                            modifier = Modifier.clickable {
+                                inputText = areaName
+                                runNearbySearch(coords.first, coords.second, areaName)
+                            }
                         ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Text(
+                                text = areaName,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                // 4. Full-width accent-insensitive filter field
+                OutlinedTextField(
+                    value = filterText,
+                    onValueChange = { filterText = it },
+                    label = { Text("Φίλτρο οδού, αριθμού ή μάρκας (αγνοεί τόνους)", fontSize = 11.sp) },
+                    placeholder = { Text("π.χ. θρακομακεδονων 138 ή eko", fontSize = 12.sp, color = TextSecondary) },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (filterText.isNotBlank()) {
+                            IconButton(onClick = { filterText = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Καθαρισμός φίλτρου", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // 5. Status + Sort toggle row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val countText = if (filterText.isBlank()) {
+                        statusMsg
+                    } else {
+                        "Εμφάνιση ${filtered.size} από ${candidates.size} πρατήρια"
+                    }
+                    Text(
+                        text = countText,
+                        color = if (filterText.isNotBlank() && filtered.isEmpty()) AccentAmber else TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            SearchSortMode.DISTANCE to "Απόσταση",
+                            SearchSortMode.PRICE to "Τιμή"
+                        ).forEach { (mode, lbl) ->
+                            val active = sortMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
+                                border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
+                                modifier = Modifier.clickable { sortMode = mode }
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(c.brand, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(c.address, color = TextSecondary, fontSize = 11.sp, maxLines = 2)
-                                    val metaParts = listOfNotNull(
-                                        c.distanceKm?.let { String.format(Locale.US, "%.1f km", it) },
-                                        c.previewSourcesLabel
-                                    ).joinToString(" · ")
-                                    Text(metaParts, color = AccentBlue, fontSize = 10.sp)
-                                }
                                 Text(
-                                    text = c.previewPrice95?.let { String.format(Locale.US, "%.3f€", it) } ?: "—",
-                                    color = AccentGreen,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    text = lbl,
+                                    color = if (active) AccentBlue else TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
                 }
+
+                // 6. Results list
+                if (searching) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentBlue)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Φόρτωση πρατηρίων...", color = TextSecondary, fontSize = 12.sp)
+                    }
+                } else if (filtered.isEmpty() && candidates.isNotEmpty()) {
+                    Text(
+                        text = "Κανένα από τα ${candidates.size} πρατήρια δεν ταιριάζει με «$filterText». Δοκίμασε λιγότερες λέξεις ή καθάρισε το φίλτρο.",
+                        color = AccentAmber,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(min = 120.dp, max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { it.key }) { c ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = GlassCard,
+                                border = BorderStroke(1.dp, GlassBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAdd(c) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BrandLogoBadge(brand = c.brand, size = 36.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(c.brand, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(c.address, color = TextSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        val metaParts = listOfNotNull(
+                                            c.distanceKm?.let { String.format(Locale.US, "%.1f km", it) },
+                                            c.previewSourcesLabel
+                                        ).joinToString(" · ")
+                                        Text(metaParts, color = AccentBlue, fontSize = 10.sp)
+                                    }
+                                    Text(
+                                        text = c.previewPrice95?.let { String.format(Locale.US, "%.3f€", it) } ?: "—",
+                                        color = AccentGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Κλείσιμο", color = AccentBlue) }
         }
-    )
+    }
 }

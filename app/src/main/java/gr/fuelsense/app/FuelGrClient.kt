@@ -153,8 +153,14 @@ object FuelGrClient {
             event = parser.next()
         }
 
-        val regular95 = fuels.filter { it.type == "1" && !it.isPremium }.minByOrNull { it.price }
-        val fallback95 = fuels.filter { it.type == "1" }.minByOrNull { it.price }
+        val pickBest: (List<ParsedFuel>) -> ParsedFuel? = { list ->
+            list.sortedWith(
+                compareByDescending<ParsedFuel> { parseAthensTimestampToEpochMs(it.uploadedAt) ?: Long.MIN_VALUE }
+                    .thenBy { it.price }
+            ).firstOrNull()
+        }
+        val regular95 = pickBest(fuels.filter { it.type == "1" && !it.isPremium })
+        val fallback95 = pickBest(fuels.filter { it.type == "1" })
         val chosen = regular95 ?: fallback95 ?: return null
 
         val epochMs = parseAthensTimestampToEpochMs(chosen.uploadedAt)

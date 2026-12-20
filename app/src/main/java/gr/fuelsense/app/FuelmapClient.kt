@@ -324,7 +324,13 @@ object FuelmapClient {
         if (list95.isEmpty()) return null
 
         val bestTier = list95.minOf { it.tier }
-        val chosen = list95.filter { it.tier == bestTier }.minByOrNull { it.price } ?: return null
+        val chosen = list95
+            .filter { it.tier == bestTier }
+            .sortedWith(
+                compareByDescending<ParsedOffer> { it.declaredEpochMs ?: it.capturedEpochMs ?: Long.MIN_VALUE }
+                    .thenBy { it.price }
+            )
+            .firstOrNull() ?: return null
 
         val useDeclared = chosen.declaredEpochMs != null
         val effectiveEpoch = chosen.declaredEpochMs ?: chosen.capturedEpochMs
