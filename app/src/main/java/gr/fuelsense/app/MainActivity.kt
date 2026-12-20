@@ -17,11 +17,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -167,11 +165,11 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.2", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.2.1", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
-                                text = "Απλή Αμόλυβδη 95 · 2 πηγές (πιο πρόσφατη) + Πρόβλεψη",
+                                text = "Απλή Αμόλυβδη 95 · Πρόβλεψη",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -867,14 +865,6 @@ private fun AddStationDialog(
         }
     }
 
-    val quickAreas = listOf(
-        "Αχαρνές" to (38.0835 to 23.7350),
-        "Κηφισιά" to (38.0744 to 23.8111),
-        "Μαρούσι" to (38.0561 to 23.8050),
-        "Αθήνα" to (37.9838 to 23.7275),
-        "Θεσσαλονίκη" to (40.6401 to 22.9444)
-    )
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -951,33 +941,6 @@ private fun AddStationDialog(
                         Icon(Icons.Default.MyLocation, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("Κοντά μου", color = AccentBlue, fontSize = 13.sp)
-                    }
-                }
-
-                // 3. Quick area chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    quickAreas.forEach { (areaName, coords) ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = GlassCard,
-                            border = BorderStroke(1.dp, GlassBorder),
-                            modifier = Modifier.clickable {
-                                inputText = areaName
-                                runNearbySearch(coords.first, coords.second, areaName)
-                            }
-                        ) {
-                            Text(
-                                text = areaName,
-                                color = TextSecondary,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
                     }
                 }
 

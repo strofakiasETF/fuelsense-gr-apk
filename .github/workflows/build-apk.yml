@@ -50,24 +50,24 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/FuelSenseGR-v4-release.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/FuelSenseGR-v5-release.apk
 
       - name: Upload Signed Release APK
         if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: FuelSenseGR-v4-release-APK
-          path: app/build/outputs/apk/release/FuelSenseGR-v4-release.apk
+          name: FuelSenseGR-v5-release-APK
+          path: app/build/outputs/apk/release/FuelSenseGR-v5-release.apk
 
       - name: Build Debug APK (fallback without secrets)
         if: steps.signing.outputs.enabled != 'true'
         run: |
           gradle assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FuelSenseGR-v4-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FuelSenseGR-v5-debug.apk
 
       - name: Upload Debug APK
         if: steps.signing.outputs.enabled != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: FuelSenseGR-v4-debug-APK
-          path: app/build/outputs/apk/debug/FuelSenseGR-v4-debug.apk
+          name: FuelSenseGR-v5-debug-APK
+          path: app/build/outputs/apk/debug/FuelSenseGR-v5-debug.apk
