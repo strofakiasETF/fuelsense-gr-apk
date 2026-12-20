@@ -165,9 +165,15 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.2.1", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.3", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
+                            Text(
+                                text = "@strofakias",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AccentBlue.copy(alpha = 0.85f)
+                            )
                             Text(
                                 text = "Απλή Αμόλυβδη 95 · Πρόβλεψη",
                                 fontSize = 12.sp,
@@ -761,8 +767,8 @@ private fun AddStationDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val defaultCenterLat = existingStations.map { it.lat }.average().takeIf { !it.isNaN() } ?: 38.114
-    val defaultCenterLon = existingStations.map { it.lon }.average().takeIf { !it.isNaN() } ?: 23.754
+    val defaultCenterLat = existingStations.map { it.lat }.filter { it != 0.0 }.average().takeIf { !it.isNaN() } ?: 37.9838
+    val defaultCenterLon = existingStations.map { it.lon }.filter { it != 0.0 }.average().takeIf { !it.isNaN() } ?: 23.7275
 
     var inputText by remember { mutableStateOf("") }
     var filterText by remember { mutableStateOf("") }
@@ -804,7 +810,7 @@ private fun AddStationDialog(
             statusMsg = "Εύρεση τοποθεσίας για «$q»..."
             val resolved = PlaceGeocoder.resolveInput(q)
             if (resolved == null) {
-                statusMsg = "Δεν βρέθηκε η τοποθεσία. Δοκίμασε περιοχή (π.χ. «Κηφισιά»), Google Maps link ή «38.114, 23.754»."
+                statusMsg = "Δεν βρέθηκε η τοποθεσία. Δοκίμασε περιοχή (π.χ. «Αθήνα»), Google Maps link ή «37.9838, 23.7275»."
                 searching = false
                 return@launch
             }
@@ -846,7 +852,11 @@ private fun AddStationDialog(
     }
 
     LaunchedEffect(Unit) {
-        runNearbySearch(defaultCenterLat, defaultCenterLon, "Κοντά στα δικά μου")
+        if (existingStations.isNotEmpty()) {
+            runNearbySearch(defaultCenterLat, defaultCenterLon, "Κοντά στα δικά μου")
+        } else {
+            statusMsg = "Γράψε περιοχή/διεύθυνση ή πάτα «Κοντά μου» (GPS) για να βρεις πρατήρια."
+        }
     }
 
     val filtered = remember(candidates, filterText, sortMode) {
@@ -905,7 +915,7 @@ private fun AddStationDialog(
                     value = inputText,
                     onValueChange = { inputText = it },
                     label = { Text("Περιοχή, διεύθυνση ή Google Maps link", fontSize = 12.sp) },
-                    placeholder = { Text("π.χ. Κηφισιά, Θρακομακεδόνων 138...", fontSize = 12.sp, color = TextSecondary) },
+                    placeholder = { Text("π.χ. Αθήνα, Σταδίου 10 ή Maps link...", fontSize = 12.sp, color = TextSecondary) },
                     singleLine = true,
                     trailingIcon = {
                         if (inputText.isNotBlank()) {
@@ -949,7 +959,7 @@ private fun AddStationDialog(
                     value = filterText,
                     onValueChange = { filterText = it },
                     label = { Text("Φίλτρο οδού, αριθμού ή μάρκας (αγνοεί τόνους)", fontSize = 11.sp) },
-                    placeholder = { Text("π.χ. θρακομακεδονων 138 ή eko", fontSize = 12.sp, color = TextSecondary) },
+                    placeholder = { Text("π.χ. οδός, αριθμός ή eko", fontSize = 12.sp, color = TextSecondary) },
                     singleLine = true,
                     trailingIcon = {
                         if (filterText.isNotBlank()) {
