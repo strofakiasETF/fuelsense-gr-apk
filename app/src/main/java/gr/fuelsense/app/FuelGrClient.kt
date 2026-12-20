@@ -1,8 +1,6 @@
 package gr.fuelsense.app
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -10,7 +8,6 @@ import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -20,13 +17,12 @@ object FuelGrClient {
     private const val API_APKSIG = "UPJ2YQunu9eGXu8a/WOiVNAZlYA="
 
     private val dtInputFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-    private val dtDisplayFmt = DateTimeFormatter.ofPattern("dd/MM HH:mm")
 
     private fun httpGet(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 15000
+            connectTimeout = 12000
+            readTimeout = 12000
             setRequestProperty("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 14)")
         }
         return try {
@@ -34,7 +30,7 @@ object FuelGrClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
+                throw IllegalStateException("deixto HTTP $code")
             }
             body
         } finally {
@@ -42,32 +38,59 @@ object FuelGrClient {
         }
     }
 
-    suspend fun fetchAllStationsLive(stations: List<SavedStation>): List<LiveStationQuote> =
-        withContext(Dispatchers.IO) {
-            stations.map { st ->
-                async { fetchSingleStation(st) }
-            }.awaitAll()
-        }
+    data class DeixtoStationResult(
+        val quote: SourcePriceQuote?,
+        val resolvedDeixtoId: String? = null,
+        val error: String? = null
+    )
 
-    private fun fetchSingleStation(station: SavedStation): LiveStationQuote {
-        return try {
-            val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
-                URLEncoder.encode(API_DEV, "UTF-8")
-            }&gsid=${URLEncoder.encode(station.id, "UTF-8")}"
-            val xml = httpGet(url)
-            parseStationPricesXml(station, xml)
-        } catch (e: Exception) {
-            LiveStationQuote(
-                station = station,
-                priceEur = null,
-                fuelName = null,
-                uploadedAtRaw = null,
-                uploadedAtDisplay = "Σφάλμα σύνδεσης",
-                ageHours = null,
-                error = e.message ?: "Άγνωστο σφάλμα"
-            )
+    data class DeixtoNearbyStation(
+        val id: String,
+        val brand: String,
+        val address: String,
+        val lat: Double,
+        val lon: Double,
+        val previewPrice95: Double?
+    )
+
+    suspend fun fetchStationQuote(station: SavedStation): DeixtoStationResult =
+        withContext(Dispatchers.IO) {
+            try {
+                var targetId = station.deixtoId?.takeIf { it.isNotBlank() }
+                var resolvedId: String? = null
+
+                if (targetId == null) {
+                    val matched = findMatchingStationByCoords(
+                        station.lat, station.lon, station.brand, station.address
+                    )
+                    if (matched != null) {
+                        targetId = matched.id
+                        resolvedId = matched.id
+                    } else {
+                        return@withContext DeixtoStationResult(
+                            quote = null,
+                            error = "Δεν αντιστοιχίστηκε στο deixto.gr"
+                        )
+                    }
+                }
+
+                val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
+                    URLEncoder.encode(API_DEV, "UTF-8")
+                }&gsid=${URLEncoder.encode(targetId, "UTF-8")}"
+                val xml = httpGet(url)
+                val q = parseStationPricesXml(xml)
+                DeixtoStationResult(
+                    quote = q,
+                    resolvedDeixtoId = resolvedId,
+                    error = if (q == null) "Δεν βρέθηκε 95 στο deixto.gr" else null
+                )
+            } catch (e: Exception) {
+                DeixtoStationResult(
+                    quote = null,
+                    error = e.message ?: "Σφάλμα deixto.gr"
+                )
+            }
         }
-    }
 
     private data class ParsedFuel(
         val type: String,
@@ -77,7 +100,7 @@ object FuelGrClient {
         val uploadedAt: String
     )
 
-    private fun parseStationPricesXml(station: SavedStation, xml: String): LiveStationQuote {
+    private fun parseStationPricesXml(xml: String): SourcePriceQuote? {
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
@@ -130,56 +153,33 @@ object FuelGrClient {
             event = parser.next()
         }
 
-        // Αυστηρή επιλογή: Απλή Αμόλυβδη 95 (type="1" & isPr="0"). Fallback στη φθηνότερη type="1".
         val regular95 = fuels.filter { it.type == "1" && !it.isPremium }.minByOrNull { it.price }
         val fallback95 = fuels.filter { it.type == "1" }.minByOrNull { it.price }
-        val chosen = regular95 ?: fallback95
+        val chosen = regular95 ?: fallback95 ?: return null
 
-        if (chosen == null) {
-            return LiveStationQuote(
-                station = station,
-                priceEur = null,
-                fuelName = null,
-                uploadedAtRaw = null,
-                uploadedAtDisplay = "Μη διαθέσιμη 95",
-                ageHours = null,
-                error = "Δεν βρέθηκε απλή αμόλυβδη 95"
-            )
-        }
-
-        val (displayDt, ageH) = formatUploadedTimestamp(chosen.uploadedAt)
-        return LiveStationQuote(
-            station = station,
+        val epochMs = parseAthensTimestampToEpochMs(chosen.uploadedAt)
+        return SourcePriceQuote(
+            source = PriceSource.DEIXTO,
             priceEur = chosen.price,
             fuelName = chosen.name.ifBlank { "Αμόλυβδη 95" },
+            declaredAtEpochMs = epochMs,
             uploadedAtRaw = chosen.uploadedAt,
-            uploadedAtDisplay = displayDt,
-            ageHours = ageH,
             isRegular95 = !chosen.isPremium,
-            error = null
+            isTimestampEstimated = false
         )
     }
 
-    private fun formatUploadedTimestamp(raw: String): Pair<String, Double?> {
-        if (raw.isBlank()) return "Άγνωστη ώρα" to null
+    private fun parseAthensTimestampToEpochMs(raw: String): Long? {
+        if (raw.isBlank()) return null
         return try {
-            val dt = LocalDateTime.parse(raw.trim(), dtInputFmt)
-            val now = LocalDateTime.now()
-            val mins = Duration.between(dt, now).toMinutes().coerceAtLeast(0)
-            val ageH = mins / 60.0
-            val nice = dt.format(dtDisplayFmt)
-            val rel = when {
-                mins < 60 -> "πριν ${mins}λ"
-                ageH < 24 -> "πριν ${ageH.toInt()}ώ"
-                else -> "πριν ${(ageH / 24.0).toInt()}μ"
-            }
-            "$nice ($rel)" to ageH
+            val ldt = LocalDateTime.parse(raw.trim(), dtInputFmt)
+            ldt.atZone(GeoMatchUtils.ATHENS_ZONE).toInstant().toEpochMilli()
         } catch (_: Exception) {
-            raw to null
+            null
         }
     }
 
-    suspend fun searchNearbyStations(lat: Double, lon: Double): List<NearbyStationCandidate> =
+    suspend fun searchNearbyRaw(lat: Double, lon: Double): List<DeixtoNearbyStation> =
         withContext(Dispatchers.IO) {
             val url = "https://deixto.gr/fuel/get_data_v4.php?" +
                 "dev=${URLEncoder.encode(API_DEV, "UTF-8")}" +
@@ -191,12 +191,34 @@ object FuelGrClient {
             parseNearbyStationsXml(xml)
         }
 
-    private fun parseNearbyStationsXml(xml: String): List<NearbyStationCandidate> {
+    private suspend fun findMatchingStationByCoords(
+        lat: Double,
+        lon: Double,
+        brand: String,
+        address: String
+    ): DeixtoNearbyStation? {
+        val candidates = try {
+            searchNearbyRaw(lat, lon)
+        } catch (_: Exception) {
+            return null
+        }
+        return candidates
+            .mapNotNull { c ->
+                val score = GeoMatchUtils.matchConfidenceScore(
+                    lat, lon, brand, address, c.lat, c.lon, c.brand, c.address
+                )
+                if (score != null) c to score else null
+            }
+            .minByOrNull { it.second }
+            ?.first
+    }
+
+    private fun parseNearbyStationsXml(xml: String): List<DeixtoNearbyStation> {
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
 
-        val out = mutableListOf<NearbyStationCandidate>()
+        val out = mutableListOf<DeixtoNearbyStation>()
         var inGs = false
         var id = ""
         var brand = ""
@@ -204,7 +226,6 @@ object FuelGrClient {
         var lat = 0.0
         var lon = 0.0
         var price95: Double? = null
-        var dt95: String? = null
         var currentTag = ""
 
         var event = parser.eventType
@@ -220,15 +241,12 @@ object FuelGrClient {
                         lat = 0.0
                         lon = 0.0
                         price95 = null
-                        dt95 = null
                     } else if (inGs && currentTag == "ft") {
                         val ftId = parser.getAttributeValue(null, "id") ?: ""
                         if (ftId == "1") {
                             val pr = parser.getAttributeValue(null, "pr")?.replace(",", ".")?.toDoubleOrNull()
-                            val dt = parser.getAttributeValue(null, "dt")
                             if (pr != null && (price95 == null || pr < price95!!)) {
                                 price95 = pr
-                                dt95 = dt
                             }
                         }
                     }
@@ -250,14 +268,13 @@ object FuelGrClient {
                     if (parser.name == "gs" && inGs) {
                         if (id.isNotBlank()) {
                             out.add(
-                                NearbyStationCandidate(
+                                DeixtoNearbyStation(
                                     id = id,
                                     brand = brand.trim().ifBlank { "Πρατήριο" },
                                     address = address.trim(),
                                     lat = lat,
                                     lon = lon,
-                                    previewPrice95 = price95,
-                                    previewDate = dt95
+                                    previewPrice95 = price95
                                 )
                             )
                         }
@@ -268,32 +285,75 @@ object FuelGrClient {
             }
             event = parser.next()
         }
-        return out.sortedBy { it.previewPrice95 ?: 99.0 }
+        return out
     }
 
-    fun extractCoordsFromGoogleMapsInput(input: String): Pair<Double, Double>? {
+    fun extractCoordsFromText(input: String): Pair<Double, Double>? {
         val trimmed = input.trim()
-        // 1. Google Maps !3dLAT!4dLON (exact pin coordinates)
-        val pinMatch = Regex("""!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)""").find(trimmed)
-        if (pinMatch != null) {
-            val la = pinMatch.groupValues[1].toDoubleOrNull()
-            val lo = pinMatch.groupValues[2].toDoubleOrNull()
+        Regex("""!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)""").find(trimmed)?.let { m ->
+            val la = m.groupValues[1].toDoubleOrNull()
+            val lo = m.groupValues[2].toDoubleOrNull()
             if (la != null && lo != null) return la to lo
         }
-        // 2. Google Maps @LAT,LON
-        val atMatch = Regex("""@(-?\d+\.\d+),(-?\d+\.\d+)""").find(trimmed)
-        if (atMatch != null) {
-            val la = atMatch.groupValues[1].toDoubleOrNull()
-            val lo = atMatch.groupValues[2].toDoubleOrNull()
+        Regex("""@(-?\d+\.\d+),(-?\d+\.\d+)""").find(trimmed)?.let { m ->
+            val la = m.groupValues[1].toDoubleOrNull()
+            val lo = m.groupValues[2].toDoubleOrNull()
             if (la != null && lo != null) return la to lo
         }
-        // 3. Raw "38.114, 23.754"
-        val rawMatch = Regex("""(-?\d+\.\d+)\s*[, ]\s*(-?\d+\.\d+)""").find(trimmed)
-        if (rawMatch != null) {
-            val la = rawMatch.groupValues[1].toDoubleOrNull()
-            val lo = rawMatch.groupValues[2].toDoubleOrNull()
+        Regex("""[?&](?:q|ll|query)=(-?\d+\.\d+)(?:,|%2C|\s+)(-?\d+\.\d+)""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            val la = m.groupValues[1].toDoubleOrNull()
+            val lo = m.groupValues[2].toDoubleOrNull()
             if (la != null && lo != null) return la to lo
+        }
+        Regex("""(-?\d{1,2}\.\d{3,})\s*[, ]\s*(-?\d{1,3}\.\d{3,})""").find(trimmed)?.let { m ->
+            val la = m.groupValues[1].toDoubleOrNull()
+            val lo = m.groupValues[2].toDoubleOrNull()
+            if (la != null && lo != null && la in -90.0..90.0 && lo in -180.0..180.0) {
+                return la to lo
+            }
         }
         return null
     }
+
+    suspend fun resolveGoogleMapsInput(input: String): Pair<Double, Double>? =
+        withContext(Dispatchers.IO) {
+            extractCoordsFromText(input)?.let { return@withContext it }
+
+            val urlMatch = Regex("""https?://[^\s"'<>]+""").find(input) ?: return@withContext null
+            var curUrl = urlMatch.value
+            for (hop in 0 until 6) {
+                extractCoordsFromText(curUrl)?.let { return@withContext it }
+                val conn = try {
+                    (URL(curUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        requestMethod = "GET"
+                        connectTimeout = 8000
+                        readTimeout = 8000
+                        setRequestProperty(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        )
+                    }
+                } catch (_: Exception) {
+                    return@withContext null
+                }
+                val nextLoc = try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location")
+                        if (loc.isNullOrBlank()) null
+                        else URL(URL(curUrl), loc).toString()
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    conn.disconnect()
+                }
+                if (nextLoc == null) break
+                curUrl = nextLoc
+            }
+            extractCoordsFromText(curUrl)
+        }
 }

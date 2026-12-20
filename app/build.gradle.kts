@@ -11,13 +11,37 @@ android {
         applicationId = "gr.fuelsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
+    }
+
+    val releaseStorePath = System.getenv("RELEASE_STORE_FILE").orEmpty()
+    val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD").orEmpty()
+    val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS").orEmpty()
+    val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty()
+    val hasReleaseSigning = releaseStorePath.isNotBlank() &&
+        file(releaseStorePath).exists() &&
+        releaseStorePassword.isNotBlank() &&
+        releaseKeyAlias.isNotBlank() &&
+        releaseKeyPassword.isNotBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

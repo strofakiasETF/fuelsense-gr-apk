@@ -1,7 +1,16 @@
 package gr.fuelsense.app
 
+enum class PriceSource(val displayLabel: String) {
+    DEIXTO("deixto.gr"),
+    FUELMAP("fuelmap.gr"),
+    MANUAL("Χειροκίνητη"),
+    CACHE("Αποθηκευμένη")
+}
+
 data class SavedStation(
     val id: String,
+    val deixtoId: String? = null,
+    val fuelmapId: String? = null,
     val brand: String,
     val label: String,
     val address: String,
@@ -9,25 +18,57 @@ data class SavedStation(
     val lon: Double
 )
 
+data class SourcePriceQuote(
+    val source: PriceSource,
+    val priceEur: Double,
+    val fuelName: String,
+    val declaredAtEpochMs: Long?,
+    val uploadedAtRaw: String?,
+    val isRegular95: Boolean = true,
+    val isTimestampEstimated: Boolean = false
+)
+
+data class ManualPriceEntry(
+    val stationId: String,
+    val priceEur: Double,
+    val updatedAtEpochMs: Long
+)
+
+data class CachedStationQuote(
+    val stationId: String,
+    val source: PriceSource,
+    val priceEur: Double,
+    val fuelName: String,
+    val declaredAtEpochMs: Long?,
+    val isRegular95: Boolean = true
+)
+
 data class LiveStationQuote(
     val station: SavedStation,
     val priceEur: Double?,
     val fuelName: String?,
-    val uploadedAtRaw: String?,
+    val winningSource: PriceSource?,
+    val declaredAtEpochMs: Long?,
     val uploadedAtDisplay: String,
     val ageHours: Double?,
     val isRegular95: Boolean = true,
+    val sourcesChecked: Int = 0,
+    val sourceStatusNote: String = "",
+    val hasManualOverride: Boolean = false,
     val error: String? = null
 )
 
 data class NearbyStationCandidate(
-    val id: String,
+    val key: String,
+    val deixtoId: String?,
+    val fuelmapId: String?,
     val brand: String,
     val address: String,
     val lat: Double,
     val lon: Double,
     val previewPrice95: Double?,
-    val previewDate: String?
+    val previewSourcesLabel: String,
+    val distanceKm: Double?
 )
 
 enum class ForecastSignal {

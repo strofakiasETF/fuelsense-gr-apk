@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -25,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +43,7 @@ private val AccentGreen = Color(0xFF34D399)
 private val AccentAmber = Color(0xFFF59E0B)
 private val AccentRed = Color(0xFFF87171)
 private val AccentBlue = Color(0xFF60A5FA)
+private val AccentPurple = Color(0xFFA78BFA)
 private val TextPrimary = Color(0xFFF1F5F9)
 private val TextSecondary = Color(0xFF94A3B8)
 
@@ -73,13 +77,16 @@ fun FuelSenseApp() {
     var forecast by remember { mutableStateOf<MarketForecastResult?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingStation by remember { mutableStateOf<LiveStationQuote?>(null) }
 
     fun refreshAll(currentStations: List<SavedStation> = stations, liters: Double = tankLiters) {
         scope.launch {
             isLoading = true
-            val quotesJob = async { FuelGrClient.fetchAllStationsLive(currentStations) }
+            val quotesJob = async { DualPriceRepository.fetchAllStationsDual(context, currentStations) }
             val forecastJob = async { ForecastEngine.computeMarketForecast(context, liters) }
-            quotes = quotesJob.await().sortedBy { it.priceEur ?: 99.0 }
+            val batch = quotesJob.await()
+            stations = batch.updatedStations
+            quotes = batch.quotes
             forecast = forecastJob.await()
             isLoading = false
         }
@@ -116,7 +123,6 @@ fun FuelSenseApp() {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)
             ) {
-                // Header
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -124,14 +130,27 @@ fun FuelSenseApp() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "FuelSense GR",
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(AccentBlue.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("v2.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                             Text(
-                                text = "FuelSense GR",
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Απλή Αμόλυβδη 95 · Live + Πρόβλεψη AECM",
+                                text = "Απλή Αμόλυβδη 95 · 2 πηγές (πιο πρόσφατη) + Πρόβλεψη",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -149,7 +168,6 @@ fun FuelSenseApp() {
                     }
                 }
 
-                // Tank size selector (default 30L)
                 item {
                     TankLitersBar(
                         selectedLiters = tankLiters,
@@ -161,7 +179,6 @@ fun FuelSenseApp() {
                     )
                 }
 
-                // Forecast Card
                 item {
                     if (isLoading && forecast == null) {
                         LoadingGlassCard("Υπολογισμός πρόβλεψης αγοράς & διεθνών τιμών...")
@@ -170,7 +187,6 @@ fun FuelSenseApp() {
                     }
                 }
 
-                // Section Title for Stations
                 item {
                     Row(
                         modifier = Modifier
@@ -196,7 +212,6 @@ fun FuelSenseApp() {
                     }
                 }
 
-                // Live Stations List
                 val cheapestPrice = quotes.mapNotNull { it.priceEur }.minOrNull()
                 items(quotes, key = { it.station.id }) { quote ->
                     StationGlassCard(
@@ -204,10 +219,12 @@ fun FuelSenseApp() {
                         cheapestPrice = cheapestPrice,
                         tankLiters = tankLiters,
                         forecast2dDelta = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL,
+                        onEditManual = { editingStation = quote },
                         onDelete = {
                             val updated = stations.filterNot { it.id == quote.station.id }
                             stations = updated
                             StationStore.saveStations(context, updated)
+                            StationStore.clearManualQuote(context, quote.station.id)
                             quotes = quotes.filterNot { it.station.id == quote.station.id }
                         }
                     )
@@ -224,11 +241,15 @@ fun FuelSenseApp() {
 
     if (showAddDialog) {
         AddStationDialog(
-            existingIds = stations.map { it.id }.toSet(),
+            existingStations = stations,
             onDismiss = { showAddDialog = false },
             onAdd = { candidate ->
+                val stableId = candidate.deixtoId?.takeIf { it.isNotBlank() }
+                    ?: "fm_${candidate.fuelmapId}"
                 val newSt = SavedStation(
-                    id = candidate.id,
+                    id = stableId,
+                    deixtoId = candidate.deixtoId,
+                    fuelmapId = candidate.fuelmapId,
                     brand = candidate.brand,
                     label = "${candidate.brand} — ${candidate.address.take(28)}",
                     address = candidate.address,
@@ -240,6 +261,28 @@ fun FuelSenseApp() {
                 StationStore.saveStations(context, updated)
                 showAddDialog = false
                 refreshAll(updated, tankLiters)
+            }
+        )
+    }
+
+    editingStation?.let { quote ->
+        ManualPriceDialog(
+            quote = quote,
+            onDismiss = { editingStation = null },
+            onSave = { priceEur ->
+                StationStore.saveManualQuote(
+                    context,
+                    quote.station.id,
+                    priceEur,
+                    System.currentTimeMillis()
+                )
+                editingStation = null
+                refreshAll(stations, tankLiters)
+            },
+            onClear = {
+                StationStore.clearManualQuote(context, quote.station.id)
+                editingStation = null
+                refreshAll(stations, tankLiters)
             }
         )
     }
@@ -379,10 +422,19 @@ private fun StationGlassCard(
     cheapestPrice: Double?,
     tankLiters: Double,
     forecast2dDelta: Double?,
+    onEditManual: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isCheapest = quote.priceEur != null && cheapestPrice != null && quote.priceEur == cheapestPrice
     val borderCol = if (isCheapest) AccentGreen.copy(alpha = 0.6f) else GlassBorder
+
+    val sourceBadgeColor = when (quote.winningSource) {
+        PriceSource.DEIXTO -> AccentBlue
+        PriceSource.FUELMAP -> AccentPurple
+        PriceSource.MANUAL -> AccentAmber
+        PriceSource.CACHE -> TextSecondary
+        null -> TextSecondary
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -426,26 +478,72 @@ private fun StationGlassCard(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(horizontalAlignment = Alignment.End) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = quote.priceEur?.let { String.format(Locale.US, "%.3f €", it) } ?: "—",
+                        color = if (isCheapest) AccentGreen else TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    )
+                    Text(
+                        text = quote.uploadedAtDisplay,
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    quote.winningSource?.let { src ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(sourceBadgeColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = src.displayLabel,
+                                color = sourceBadgeColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (quote.sourceStatusNote.isNotBlank()) {
                         Text(
-                            text = quote.priceEur?.let { String.format(Locale.US, "%.3f €", it) } ?: "—",
-                            color = if (isCheapest) AccentGreen else TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
-                        )
-                        Text(
-                            text = quote.uploadedAtDisplay,
+                            text = quote.sourceStatusNote,
                             color = TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onEditManual, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Χειροκίνητη τιμή",
+                            tint = if (quote.hasManualOverride) AccentAmber else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Διαγραφή",
                             tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -467,7 +565,6 @@ private fun StationGlassCard(
                     fontWeight = if (isCheapest) FontWeight.Medium else FontWeight.Normal
                 )
 
-                // Έξυπνη ειδοποίηση όταν η τιμή πρατηρίου είναι παλιά (>24h) ενώ η αγορά ανεβαίνει
                 if ((quote.ageHours ?: 0.0) >= 24.0 && (forecast2dDelta ?: 0.0) >= 0.004) {
                     Text(
                         text = "Ευκαιρία: παλιά τιμή (>24ώ) ενώ η αγορά ανεβαίνει — πρόλαβέ την σήμερα.",
@@ -477,7 +574,7 @@ private fun StationGlassCard(
                     )
                 }
             } else if (quote.error != null) {
-                Text(text = quote.error, color = AccentRed, fontSize = 12.sp)
+                Text(text = quote.error, color = AccentRed, fontSize = 11.sp)
             }
         }
     }
@@ -503,8 +600,69 @@ private fun LoadingGlassCard(message: String) {
 }
 
 @Composable
+private fun ManualPriceDialog(
+    quote: LiveStationQuote,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit,
+    onClear: () -> Unit
+) {
+    var text by remember {
+        mutableStateOf(quote.priceEur?.let { String.format(Locale.US, "%.3f", it) } ?: "")
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF151C2F),
+        title = { Text("Χειροκίνητη Τιμή 95", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(quote.station.label, color = TextSecondary, fontSize = 12.sp)
+                Text(
+                    "Χρησιμοποιείται με την τωρινή ώρα και κερδίζει μέχρι να ανέβει νεότερη online τιμή.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it; errorMsg = null },
+                    label = { Text("Τιμή (€/L), π.χ. 1.799", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorMsg?.let { Text(it, color = AccentRed, fontSize = 11.sp) }
+            }
+        },
+        dismissButton = {
+            if (quote.hasManualOverride) {
+                TextButton(onClick = onClear) {
+                    Text("Καθαρισμός", color = AccentRed)
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Άκυρο", color = TextSecondary)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val parsed = text.trim().replace(",", ".").toDoubleOrNull()
+                if (parsed == null || parsed !in 0.8..3.5) {
+                    errorMsg = "Βάλε έγκυρη τιμή μεταξύ 0.800 και 3.500 €/L"
+                } else {
+                    onSave(parsed)
+                }
+            }) {
+                Text("Αποθήκευση")
+            }
+        }
+    )
+}
+
+@Composable
 private fun AddStationDialog(
-    existingIds: Set<String>,
+    existingStations: List<SavedStation>,
     onDismiss: () -> Unit,
     onAdd: (NearbyStationCandidate) -> Unit
 ) {
@@ -513,20 +671,28 @@ private fun AddStationDialog(
     var filterText by remember { mutableStateOf("") }
     var candidates by remember { mutableStateOf<List<NearbyStationCandidate>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf("Επικόλλησε Google Maps link ή συντεταγμένες και πάτα Αναζήτηση.") }
+    var statusMsg by remember { mutableStateOf("Επικόλλησε Google Maps link (και σύντομο maps.app.goo.gl) ή συντεταγμένες.") }
+
+    val existingDeixto = existingStations.mapNotNull { it.deixtoId }.toSet()
+    val existingFm = existingStations.mapNotNull { it.fuelmapId }.toSet()
 
     fun doSearch() {
-        val coords = FuelGrClient.extractCoordsFromGoogleMapsInput(inputText)
-        if (coords == null) {
-            statusMsg = "Δεν βρέθηκαν συντεταγμένες. Επικόλλησε Google Maps link (με @lat,lon) ή '38.114, 23.754'."
-            return
-        }
         scope.launch {
             searching = true
-            statusMsg = "Αναζήτηση πρατηρίων κοντά στο ${String.format(Locale.US, "%.4f, %.4f", coords.first, coords.second)}..."
+            statusMsg = "Ανάλυση τοποθεσίας..."
+            val coords = FuelGrClient.resolveGoogleMapsInput(inputText)
+            if (coords == null) {
+                statusMsg = "Δεν βρέθηκαν συντεταγμένες. Δοκίμασε Google Maps link ή '38.114, 23.754'."
+                searching = false
+                return@launch
+            }
+            statusMsg = "Αναζήτηση σε deixto.gr + fuelmap.gr (${String.format(Locale.US, "%.4f, %.4f", coords.first, coords.second)})..."
             try {
-                val res = FuelGrClient.searchNearbyStations(coords.first, coords.second)
-                    .filterNot { it.id in existingIds }
+                val res = DualPriceRepository.searchNearbyMerged(coords.first, coords.second)
+                    .filterNot { c ->
+                        (c.deixtoId != null && c.deixtoId in existingDeixto) ||
+                            (c.fuelmapId != null && c.fuelmapId in existingFm)
+                    }
                 candidates = res
                 statusMsg = "Βρέθηκαν ${res.size} διαθέσιμα πρατήρια. Πάτα ένα για προσθήκη."
             } catch (e: Exception) {
@@ -579,7 +745,7 @@ private fun AddStationDialog(
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(filtered, key = { it.id }) { c ->
+                    items(filtered, key = { it.key }) { c ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = GlassCard,
@@ -596,6 +762,11 @@ private fun AddStationDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(c.brand, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text(c.address, color = TextSecondary, fontSize = 11.sp, maxLines = 2)
+                                    val metaParts = listOfNotNull(
+                                        c.distanceKm?.let { String.format(Locale.US, "%.1f km", it) },
+                                        c.previewSourcesLabel
+                                    ).joinToString(" · ")
+                                    Text(metaParts, color = AccentBlue, fontSize = 10.sp)
                                 }
                                 Text(
                                     text = c.previewPrice95?.let { String.format(Locale.US, "%.3f€", it) } ?: "—",
