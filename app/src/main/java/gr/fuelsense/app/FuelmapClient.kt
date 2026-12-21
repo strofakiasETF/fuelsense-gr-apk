@@ -42,6 +42,7 @@ object FuelmapClient {
     private val athensTextPatterns = listOf(
         DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
         DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd/MM/yy HH:mm"),
         DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
         DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm"),
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
@@ -74,18 +75,12 @@ object FuelmapClient {
         cachedVersionAtMs = 0L
     }
 
-    private fun httpGetJson(urlStr: String, cacheBust: Boolean = false): Pair<Int, String> {
+    private fun httpGetJson(urlStr: String): Pair<Int, String> {
         val now = System.currentTimeMillis()
         if (now < rateLimitUntilMs) {
             throw IllegalStateException("προσωρινό όριο (429)")
         }
-        val finalUrl = if (cacheBust) {
-            val sep = if (urlStr.contains("?")) "&" else "?"
-            "$urlStr${sep}_t=$now"
-        } else {
-            urlStr
-        }
-        val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
             readTimeout = 12000
@@ -96,8 +91,7 @@ object FuelmapClient {
             )
             setRequestProperty("Referer", "$BASE_URL/")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
-            setRequestProperty("Pragma", "no-cache")
+            setRequestProperty("Cache-Control", "no-cache")
         }
         return try {
             val code = conn.responseCode
@@ -120,7 +114,7 @@ object FuelmapClient {
             if (!forceRefresh && !cur.isNullOrBlank() && (now - cachedVersionAtMs) < META_TTL_MS) {
                 return cur
             }
-            val (code, body) = httpGetJson("$BASE_URL/api/map.php?meta=1", cacheBust = true)
+            val (code, body) = httpGetJson("$BASE_URL/api/map.php?meta=1")
             if (code !in 200..299) {
                 throw IllegalStateException("meta HTTP $code")
             }
@@ -153,7 +147,7 @@ object FuelmapClient {
 
         val list = requestSemaphore.withPermit {
             val url = "$BASE_URL/api/map.php?z=$TILE_ZOOM&x=$tx&y=$ty&v=${URLEncoder.encode(version, "UTF-8")}"
-            val (code, body) = httpGetJson(url, cacheBust = forceRefresh)
+            val (code, body) = httpGetJson(url)
             if (code !in 200..299) {
                 throw IllegalStateException("tile HTTP $code")
             }
@@ -236,16 +230,12 @@ object FuelmapClient {
             ?.first
     }
 
-    private suspend fun fetchStationDetailById(
-        version: String,
-        fmId: String,
-        forceRefresh: Boolean = false
-    ): Pair<Int, String> {
+    private suspend fun fetchStationDetailById(version: String, fmId: String): Pair<Int, String> {
         return requestSemaphore.withPermit {
             val url = "$BASE_URL/api/station.php?id=${URLEncoder.encode(fmId, "UTF-8")}&v=${
                 URLEncoder.encode(version, "UTF-8")
             }"
-            httpGetJson(url, cacheBust = forceRefresh)
+            httpGetJson(url)
         }
     }
 
@@ -286,29 +276,32 @@ object FuelmapClient {
                     }
                 }
 
-                var (code, body) = fetchStationDetailById(activeVersion, fmId, forceRefresh = forceRefresh)
-                if (code == 400 || code == 404 || body.contains("Invalid API parameters", ignoreCase = true)) {
+                var (code, body) = fetchStationDetailById(activeVersion, fmId)
+                var parsedQuote = if (code in 200..299) parseStationDetailJson(body) else null
+
+                // Self-healing rematch if station ID/version changed or JSON returned an error
+                if (parsedQuote == null) {
                     activeVersion = getMetaVersion(forceRefresh = true)
                     val rematch = findMatchingTileStation(
                         activeVersion, station.lat, station.lon, station.brand, station.address,
                         forceRefresh = true
                     )
                     if (rematch != null) {
-                        fmId = rematch.id
-                        resolvedId = rematch.id
                         matchedTile = rematch
-                        val retry = fetchStationDetailById(activeVersion, fmId, forceRefresh = true)
-                        code = retry.first
-                        body = retry.second
+                        if (rematch.id != fmId || code !in 200..299) {
+                            fmId = rematch.id
+                            resolvedId = rematch.id
+                            val retry = fetchStationDetailById(activeVersion, fmId)
+                            code = retry.first
+                            body = retry.second
+                            parsedQuote = if (code in 200..299) parseStationDetailJson(body) else null
+                        }
                     }
                 }
 
-                if (code in 200..299) {
-                    val q = parseStationDetailJson(body)
-                    if (q != null) {
-                        detailCache["$activeVersion:$fmId"] = CachedEntry(now, q)
-                        return@withContext FuelmapStationResult(q, resolvedId, null)
-                    }
+                if (parsedQuote != null) {
+                    detailCache["$activeVersion:$fmId"] = CachedEntry(now, parsedQuote)
+                    return@withContext FuelmapStationResult(parsedQuote, resolvedId, null)
                 }
 
                 // Fallback to live tile preview price if detail endpoint failed or returned no offers
@@ -330,10 +323,16 @@ object FuelmapClient {
                     return@withContext FuelmapStationResult(tileQuote, resolvedId ?: fallbackTile.id, null)
                 }
 
+                val errDetail = if (code !in 200..299) {
+                    val cleanBody = body.replace(Regex("""\s+"""), " ").take(40)
+                    if (cleanBody.isNotBlank()) "HTTP $code ($cleanBody)" else "HTTP $code"
+                } else {
+                    "Δεν βρέθηκε 95"
+                }
                 FuelmapStationResult(
                     quote = null,
                     resolvedFuelmapId = resolvedId,
-                    error = if (code !in 200..299) "HTTP $code" else "Δεν βρέθηκε 95"
+                    error = errDetail
                 )
             } catch (e: Exception) {
                 FuelmapStationResult(
@@ -368,7 +367,7 @@ object FuelmapClient {
 
     private fun parseAthensTextToEpochMs(raw: String?): Long? {
         if (raw.isNullOrBlank()) return null
-        val s = raw.trim()
+        val s = raw.trim().replace(",", " ").replace(Regex("""\s+"""), " ")
         parseUtcToEpochMs(s)?.let { return it }
         for (fmt in athensTextPatterns) {
             runCatching {
@@ -381,7 +380,11 @@ object FuelmapClient {
 
     private fun parseStationDetailJson(jsonText: String): SourcePriceQuote? {
         if (jsonText.isBlank()) return null
-        val root = JSONObject(jsonText)
+        val root = try {
+            JSONObject(jsonText)
+        } catch (_: Exception) {
+            return null
+        }
         if (root.has("error")) return null
         val st = root.optJSONObject("station") ?: return null
         val offers = st.optJSONArray("offers") ?: return null
@@ -413,23 +416,22 @@ object FuelmapClient {
         }
         if (list95.isEmpty()) return null
 
-        // Pool all regular 95 offers (tier 0 & 1) together so a stale tier 0 never hides a newer tier 1 regular 95
         val regularPool = list95.filter { it.tier <= 1 }
         val activePool = if (regularPool.isNotEmpty()) regularPool else list95
 
+        // Safe timestamp comparison (no Long.MIN_VALUE subtraction overflow!)
         val chosen = activePool.sortedWith { a, b ->
-            val aTs = a.declaredEpochMs ?: a.capturedEpochMs ?: Long.MIN_VALUE
-            val bTs = b.declaredEpochMs ?: b.capturedEpochMs ?: Long.MIN_VALUE
-            // If timestamps differ by more than 12 hours, ALWAYS take the newer declaration
+            val aTs = a.declaredEpochMs ?: a.capturedEpochMs ?: 0L
+            val bTs = b.declaredEpochMs ?: b.capturedEpochMs ?: 0L
             val diffMs = bTs - aTs
-            if (abs(diffMs) > 12L * 3600L * 1000L) {
-                if (diffMs > 0L) 1 else -1
-            } else {
-                // Within 12 hours, prefer plain tier 0 over soft-marketing tier 1, then newest, then lowest price
-                val tierCmp = a.tier.compareTo(b.tier)
-                if (tierCmp != 0) tierCmp
-                else if (diffMs != 0L) (if (diffMs > 0L) 1 else -1)
-                else a.price.compareTo(b.price)
+            val twelveHoursMs = 12L * 3600L * 1000L
+            when {
+                aTs > 0L && bTs == 0L -> -1
+                aTs == 0L && bTs > 0L -> 1
+                aTs > 0L && bTs > 0L && abs(diffMs) > twelveHoursMs -> if (diffMs > 0L) 1 else -1
+                a.tier != b.tier -> a.tier.compareTo(b.tier)
+                bTs != aTs -> bTs.compareTo(aTs)
+                else -> a.price.compareTo(b.price)
             }
         }.firstOrNull() ?: return null
 

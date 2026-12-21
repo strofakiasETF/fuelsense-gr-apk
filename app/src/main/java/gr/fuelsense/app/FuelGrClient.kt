@@ -25,25 +25,18 @@ object FuelGrClient {
         DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"),
         DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
         DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd/MM/yy HH:mm"),
         DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
         DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm")
     )
 
-    private fun httpGet(urlStr: String, cacheBust: Boolean = true): String {
-        val finalUrl = if (cacheBust) {
-            val sep = if (urlStr.contains("?")) "&" else "?"
-            "$urlStr${sep}_t=${System.currentTimeMillis()}"
-        } else {
-            urlStr
-        }
-        val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+    private fun httpGet(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
             readTimeout = 12000
             useCaches = false
             setRequestProperty("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 14)")
-            setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
-            setRequestProperty("Pragma", "no-cache")
         }
         return try {
             val code = conn.responseCode
@@ -77,7 +70,7 @@ object FuelGrClient {
         val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
             URLEncoder.encode(API_DEV, "UTF-8")
         }&gsid=${URLEncoder.encode(gsid, "UTF-8")}"
-        val xml = httpGet(url, cacheBust = true)
+        val xml = httpGet(url)
         return parseStationPricesXml(xml)
     }
 
@@ -107,7 +100,13 @@ object FuelGrClient {
                     }
                 }
 
-                var q = runCatching { fetchDetailById(targetId) }.getOrNull()
+                var detailErr: String? = null
+                var q: SourcePriceQuote? = try {
+                    fetchDetailById(targetId)
+                } catch (e: Exception) {
+                    detailErr = e.message ?: "Σφάλμα δικτύου"
+                    null
+                }
 
                 // If detail endpoint returned empty/error, attempt coordinate rematch once
                 if (q == null) {
@@ -117,7 +116,12 @@ object FuelGrClient {
                     if (rematch != null) {
                         if (rematch.id != targetId) {
                             resolvedId = rematch.id
-                            q = runCatching { fetchDetailById(rematch.id) }.getOrNull()
+                            q = try {
+                                fetchDetailById(rematch.id)
+                            } catch (e: Exception) {
+                                if (detailErr == null) detailErr = e.message
+                                null
+                            }
                         }
                         // Fallback to live previewPrice95 from get_data_v4.php if detail endpoint failed
                         if (q == null && rematch.previewPrice95 != null && rematch.previewPrice95 in 0.8..3.5) {
@@ -137,7 +141,7 @@ object FuelGrClient {
                 DeixtoStationResult(
                     quote = q,
                     resolvedDeixtoId = resolvedId,
-                    error = if (q == null) "Δεν βρέθηκε 95" else null
+                    error = if (q == null) (detailErr ?: "Δεν βρέθηκε 95") else null
                 )
             } catch (e: Exception) {
                 DeixtoStationResult(
@@ -182,6 +186,12 @@ object FuelGrClient {
                         curName = ""
                         curPrice = parser.getAttributeValue(null, "pr")?.replace(",", ".")?.toDoubleOrNull() ?: Double.NaN
                         curDu = parser.getAttributeValue(null, "du")?.trim() ?: ""
+                    } else if (inFuel) {
+                        // Reset child field when dedicated child tag starts (prevents attr + text concat)
+                        when (currentTag) {
+                            "fn" -> curName = ""
+                            "du" -> curDu = ""
+                        }
                     }
                 }
                 XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
@@ -190,7 +200,7 @@ object FuelGrClient {
                         if (txt.isNotEmpty()) {
                             when (currentTag) {
                                 "fn" -> curName += txt
-                                "pr" -> curPrice = txt.replace(",", ".").toDoubleOrNull() ?: Double.NaN
+                                "pr" -> curPrice = txt.replace(",", ".").toDoubleOrNull() ?: curPrice
                                 "du" -> curDu += txt
                             }
                         }
@@ -211,12 +221,11 @@ object FuelGrClient {
 
         val pickBest: (List<ParsedFuel>) -> ParsedFuel? = { list ->
             list.sortedWith(
-                compareByDescending<ParsedFuel> { parseAthensTimestampToEpochMs(it.uploadedAt) ?: Long.MIN_VALUE }
+                compareByDescending<ParsedFuel> { parseAthensTimestampToEpochMs(it.uploadedAt) ?: 0L }
                     .thenBy { it.price }
             ).firstOrNull()
         }
 
-        // Filter type == "1" (Unleaded 95); also filter out strict premium names even if isPr wasn't flagged
         val all95 = fuels.filter { it.type == "1" }
         val regular95 = pickBest(all95.filter { !it.isPremium && GeoMatchUtils.classify95ProductTier(it.name) <= 1 })
         val softRegular95 = pickBest(all95.filter { !it.isPremium })
@@ -237,14 +246,12 @@ object FuelGrClient {
     }
 
     private fun parseAthensTimestampToEpochMs(raw: String): Long? {
-        val s = raw.trim()
+        val s = raw.trim().replace(",", " ").replace(Regex("""\s+"""), " ")
         if (s.isBlank()) return null
 
-        // Try ISO-8601 with offset / Z first
         runCatching { return OffsetDateTime.parse(s).toInstant().toEpochMilli() }
         runCatching { return Instant.parse(s).toEpochMilli() }
 
-        // Try local Athens date-time patterns
         for (fmt in dtFormats) {
             runCatching {
                 val ldt = LocalDateTime.parse(s, fmt)
@@ -262,7 +269,7 @@ object FuelGrClient {
                 "&dSig=${URLEncoder.encode(API_SIG, "UTF-8")}" +
                 "&iLoc=unknown" +
                 "&apkSig=${URLEncoder.encode(API_APKSIG, "UTF-8")}"
-            val xml = httpGet(url, cacheBust = true)
+            val xml = httpGet(url)
             parseNearbyStationsXml(xml)
         }
 

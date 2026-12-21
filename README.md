@@ -1,8 +1,8 @@
-# FuelSense GR (Android App v2.6.0) — by @strofakias
+# FuelSense GR (Android App v2.6.1) — by @strofakias
 
 Δωρεάν Android εφαρμογή παρακολούθησης τιμών **Απλής Αμόλυβδης 95** από **2 live πηγές** (`deixto.gr` + `fuelmap.gr`) με επιλογή πιο πρόσφατης τιμής, λογότυπα εταιρειών, άμεσο άνοιγμα στο Google Maps, εικονίδιο #5 και αναβαθμισμένη μηχανή πρόβλεψης αγοράς.
 
-## Τι νέο έχει η v2.6.0 (`versionCode = 9`)
+## Τι νέο έχει η v2.6.1 (`versionCode = 10`)
 - **Net-of-Tax ECM (προ φόρων):** Υποστήριξη μοντέλου `v6` σε καθαρή τιμή προ ΕΦΚ (0,700 €/L) και ΦΠΑ 24%, με αυτόματη λήψη ανανεωμένων παραμέτρων από το repo (24ωρη cache + fallback στο ενσωματωμένο `v5`).
 - **Εβδομαδιαίο αυτόματο Retrain (GitHub Actions):** Το workflow `retrain-model.yml` τρέχει κάθε Δευτέρα το `scripts/retrain_model.py` (5ετές walk-forward Huber IRLS Ridge) και ενημερώνει αυτόματα το `model_params-v6.json` χωρίς νέο APK.
 - **Ανίχνευση & καθαρισμός Futures Rollover:** Ratio back-adjustment σε `RB=F` και `BZ=F` στις αλλαγές μηνιαίων συμβολαίων.
@@ -13,5 +13,7 @@
 
 - **Επαγγελματικό γράφημα 30 ημερών (20 ημ. ιστορικό + 10 ημ. πρόβλεψη):** Διαδραστικό dark-glass γράφημα κάτω από την ενότητα «ΒΑΛΕ ΣΗΜΕΡΑ» με ζώνη σφάλματος ±MAE, δείκτη ΣΗΜΕΡΑ, touch/drag crosshair και υποστήριξη άμεσων οριζόντων `+7d`/`+10d` στο εβδομαδιαίο `v6` retrain.
 
-- **Μόνιμη υπογραφή APK (`app/fuelsense-fixed-debug.jks`):** Κάθε μελλοντικό build από GitHub Actions έχει πλέον την ίδια υπογραφή (χωρίς secrets/passwords) ώστε όλα τα updates από τη v2.6.0 και μετά να μπαίνουν κατευθείαν από πάνω χωρίς απεγκατάσταση.
+- **Μόνιμη υπογραφή APK (`app/fuelsense-fixed-debug.jks`):** Κάθε μελλοντικό build από GitHub Actions έχει πλέον την ίδια υπογραφή (χωρίς secrets/passwords) ώστε όλα τα updates από τη v2.6.1 και μετά να μπαίνουν κατευθείαν από πάνω χωρίς απεγκατάσταση.
 - **Διόρθωση live ανανέωσης τιμών πρατηρίων:** Πλήρης παράκαμψη HTTP/in-memory cache στο Refresh, διόρθωση σύγκρισης ημερομηνιών `deixto.gr` vs `fuelmap.gr`, parsing όλων των μορφών timestamp, fallback σε live τιμή λίστας/χάρτη, auto-refresh στο resume (>2 λεπτά) και εμφάνιση τιμής/ώρας ανά πηγή.
+
+- **Διόρθωση κρίσιμου bug API (`v2.6.1`):** Αφαιρέθηκε η παράμετρος `&_t=` από τα URLs των `fuelmap.gr` & `deixto.gr` (που προκαλούσε `Invalid API parameters` / αποτυχία ανάκτησης), διορθώθηκε πιθανό Long overflow στη σύγκριση ημερομηνιών, προστέθηκε αυτόματη επανα-αντιστοίχιση σε σφάλμα station ID και βήμα live smoke-test στο GitHub Actions (`scripts/test_live_prices.py`). Ίδια υπογραφή keystore με τη `v11` → μπαίνει κατευθείαν από πάνω.
