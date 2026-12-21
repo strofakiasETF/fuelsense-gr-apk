@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -110,14 +113,22 @@ fun FuelSenseApp() {
         return map
     }
 
-    fun refreshStationsOnly(currentStations: List<SavedStation> = stations) {
+    var lastStationsRefreshMs by remember { mutableStateOf(0L) }
+
+    fun refreshStationsOnly(
+        currentStations: List<SavedStation> = stations,
+        forceRefresh: Boolean = true
+    ) {
         scope.launch {
             isLoading = true
-            val batch = DualPriceRepository.fetchAllStationsDual(context, currentStations)
+            val batch = DualPriceRepository.fetchAllStationsDual(
+                context, currentStations, forceRefresh = forceRefresh
+            )
             ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
             stations = batch.updatedStations
             quotes = batch.quotes
             stationPriceJumps = computeStationJumps(batch.quotes)
+            lastStationsRefreshMs = System.currentTimeMillis()
             isLoading = false
         }
     }
@@ -129,7 +140,11 @@ fun FuelSenseApp() {
     ) {
         scope.launch {
             isLoading = true
-            val quotesJob = async { DualPriceRepository.fetchAllStationsDual(context, currentStations) }
+            val quotesJob = async {
+                DualPriceRepository.fetchAllStationsDual(
+                    context, currentStations, forceRefresh = true
+                )
+            }
             val forecastJob = async {
                 ForecastEngine.computeMarketForecast(context, liters, forceRefresh = forceMarketRefresh)
             }
@@ -138,6 +153,7 @@ fun FuelSenseApp() {
             stations = batch.updatedStations
             quotes = batch.quotes
             stationPriceJumps = computeStationJumps(batch.quotes)
+            lastStationsRefreshMs = System.currentTimeMillis()
             forecast = forecastJob.await()
             isLoading = false
         }
@@ -145,6 +161,25 @@ fun FuelSenseApp() {
 
     LaunchedEffect(Unit) {
         refreshAll(forceMarketRefresh = false)
+    }
+
+    // Auto-refresh live station prices when returning to the app after >2 minutes
+    DisposableEffect(context) {
+        val owner = context as? LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                !isLoading &&
+                stations.isNotEmpty() &&
+                lastStationsRefreshMs > 0L &&
+                (System.currentTimeMillis() - lastStationsRefreshMs) > 120_000L
+            ) {
+                refreshStationsOnly(stations, forceRefresh = true)
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose {
+            owner?.lifecycle?.removeObserver(observer)
+        }
     }
 
     Box(
@@ -197,7 +232,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.5", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.6", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -709,6 +744,16 @@ private fun StationGlassCard(
                     fontSize = 12.sp,
                     fontWeight = if (isCheapest) FontWeight.Medium else FontWeight.Normal
                 )
+
+                if (quote.sourceDebugLine.isNotBlank()) {
+                    Text(
+                        text = quote.sourceDebugLine,
+                        color = if (quote.winningSource == PriceSource.CACHE) AccentAmber else TextSecondary.copy(alpha = 0.78f),
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 // Έξυπνες ενδείξεις ανά πρατήριο (συνδυασμός παλαιότητας τιμής, πρόσφατης αλλαγής & πρόβλεψης αγοράς)
                 val isCompetitive = cheapestPrice == null || diffFromCheapestPerL <= 0.015

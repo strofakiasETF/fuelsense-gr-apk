@@ -55,6 +55,7 @@ data class LiveStationQuote(
     val sourcesChecked: Int = 0,
     val sourceStatusNote: String = "",
     val hasManualOverride: Boolean = false,
+    val sourceDebugLine: String = "",
     val error: String? = null
 )
 

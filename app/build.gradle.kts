@@ -11,37 +11,30 @@ android {
         applicationId = "gr.fuelsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = "2.6.0"
     }
 
-    val releaseStorePath = System.getenv("RELEASE_STORE_FILE").orEmpty()
-    val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD").orEmpty()
-    val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS").orEmpty()
-    val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty()
-    val hasReleaseSigning = releaseStorePath.isNotBlank() &&
-        file(releaseStorePath).exists() &&
-        releaseStorePassword.isNotBlank() &&
-        releaseKeyAlias.isNotBlank() &&
-        releaseKeyPassword.isNotBlank()
+    val fixedDebugStore = file("fuelsense-fixed-debug.jks")
 
     signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                storeFile = file(releaseStorePath)
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
+        getByName("debug") {
+            if (fixedDebugStore.exists()) {
+                storeFile = fixedDebugStore
+                storePassword = "fuelsense_public_key"
+                keyAlias = "fuelsense_debug"
+                keyPassword = "fuelsense_public_key"
             }
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

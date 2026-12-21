@@ -11,15 +11,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 object FuelmapClient {
     private const val BASE_URL = "https://fuelmap.gr"
     private const val TILE_ZOOM = 12
     private const val META_TTL_MS = 60_000L
-    private const val TILE_TTL_MS = 300_000L
-    private const val DETAIL_TTL_MS = 60_000L
+    private const val TILE_TTL_MS = 180_000L
+    private const val DETAIL_TTL_MS = 45_000L
 
     private val metaMutex = Mutex()
     private val requestSemaphore = Semaphore(4)
@@ -27,6 +31,22 @@ object FuelmapClient {
     @Volatile private var cachedVersion: String? = null
     @Volatile private var cachedVersionAtMs: Long = 0L
     @Volatile private var rateLimitUntilMs: Long = 0L
+
+    private val utcPatterns = listOf(
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+    )
+
+    private val athensTextPatterns = listOf(
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    )
 
     data class FuelmapTileStation(
         val id: String,
@@ -48,22 +68,36 @@ object FuelmapClient {
     private val tileCache = ConcurrentHashMap<String, CachedEntry<List<FuelmapTileStation>>>()
     private val detailCache = ConcurrentHashMap<String, CachedEntry<SourcePriceQuote>>()
 
-    private fun httpGetJson(urlStr: String): Pair<Int, String> {
+    fun clearCaches() {
+        detailCache.clear()
+        tileCache.clear()
+        cachedVersionAtMs = 0L
+    }
+
+    private fun httpGetJson(urlStr: String, cacheBust: Boolean = false): Pair<Int, String> {
         val now = System.currentTimeMillis()
         if (now < rateLimitUntilMs) {
-            throw IllegalStateException("fuelmap.gr προσωρινό όριο (429)")
+            throw IllegalStateException("προσωρινό όριο (429)")
         }
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        val finalUrl = if (cacheBust) {
+            val sep = if (urlStr.contains("?")) "&" else "?"
+            "$urlStr${sep}_t=$now"
+        } else {
+            urlStr
+        }
+        val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
             readTimeout = 12000
+            useCaches = false
             setRequestProperty(
                 "User-Agent",
                 "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             )
             setRequestProperty("Referer", "$BASE_URL/")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+            setRequestProperty("Pragma", "no-cache")
         }
         return try {
             val code = conn.responseCode
@@ -86,14 +120,14 @@ object FuelmapClient {
             if (!forceRefresh && !cur.isNullOrBlank() && (now - cachedVersionAtMs) < META_TTL_MS) {
                 return cur
             }
-            val (code, body) = httpGetJson("$BASE_URL/api/map.php?meta=1")
+            val (code, body) = httpGetJson("$BASE_URL/api/map.php?meta=1", cacheBust = true)
             if (code !in 200..299) {
-                throw IllegalStateException("fuelmap meta HTTP $code")
+                throw IllegalStateException("meta HTTP $code")
             }
             val root = JSONObject(body)
             val version = root.optString("version", "")
             if (version.isBlank()) {
-                throw IllegalStateException("fuelmap: λείπει το version")
+                throw IllegalStateException("λείπει το version")
             }
             if (cur != null && cur != version) {
                 tileCache.clear()
@@ -105,20 +139,27 @@ object FuelmapClient {
         }
     }
 
-    private suspend fun fetchTile(version: String, tx: Int, ty: Int): List<FuelmapTileStation> {
+    private suspend fun fetchTile(
+        version: String,
+        tx: Int,
+        ty: Int,
+        forceRefresh: Boolean = false
+    ): List<FuelmapTileStation> {
         val key = "$version:$tx:$ty"
         val now = System.currentTimeMillis()
-        tileCache[key]?.let { if ((now - it.savedAtMs) < TILE_TTL_MS) return it.value }
+        if (!forceRefresh) {
+            tileCache[key]?.let { if ((now - it.savedAtMs) < TILE_TTL_MS) return it.value }
+        }
 
         val list = requestSemaphore.withPermit {
             val url = "$BASE_URL/api/map.php?z=$TILE_ZOOM&x=$tx&y=$ty&v=${URLEncoder.encode(version, "UTF-8")}"
-            val (code, body) = httpGetJson(url)
+            val (code, body) = httpGetJson(url, cacheBust = forceRefresh)
             if (code !in 200..299) {
-                throw IllegalStateException("fuelmap tile HTTP $code")
+                throw IllegalStateException("tile HTTP $code")
             }
             val root = JSONObject(body)
             if (root.has("error")) {
-                throw IllegalStateException(root.optString("error", "fuelmap tile error"))
+                throw IllegalStateException(root.optString("error", "tile error"))
             }
             val extent = root.optDouble("extent", 16777216.0).takeIf { it > 0.0 } ?: 16777216.0
             val arr = root.optJSONArray("stations") ?: return@withPermit emptyList()
@@ -162,7 +203,8 @@ object FuelmapClient {
         lat: Double,
         lon: Double,
         brand: String,
-        address: String
+        address: String,
+        forceRefresh: Boolean = false
     ): FuelmapTileStation? {
         val tc = GeoMatchUtils.latLonToTile(lat, lon, TILE_ZOOM)
         val tilesToTry = linkedSetOf(tc.x to tc.y)
@@ -176,9 +218,9 @@ object FuelmapClient {
         for ((tx, ty) in tilesToTry) {
             if (tx !in 0..maxTile || ty !in 0..maxTile) continue
             try {
-                pool.addAll(fetchTile(version, tx, ty))
+                pool.addAll(fetchTile(version, tx, ty, forceRefresh = forceRefresh))
             } catch (_: Exception) {
-                // Αν αποτύχει γειτονικό tile, συνεχίζουμε με τα υπόλοιπα
+                // Continue with neighboring tiles
             }
         }
 
@@ -194,78 +236,109 @@ object FuelmapClient {
             ?.first
     }
 
-    private suspend fun fetchStationDetailById(version: String, fmId: String): Pair<Int, String> {
+    private suspend fun fetchStationDetailById(
+        version: String,
+        fmId: String,
+        forceRefresh: Boolean = false
+    ): Pair<Int, String> {
         return requestSemaphore.withPermit {
             val url = "$BASE_URL/api/station.php?id=${URLEncoder.encode(fmId, "UTF-8")}&v=${
                 URLEncoder.encode(version, "UTF-8")
             }"
-            httpGetJson(url)
+            httpGetJson(url, cacheBust = forceRefresh)
         }
     }
 
-    suspend fun fetchStationQuote(station: SavedStation): FuelmapStationResult =
+    suspend fun fetchStationQuote(
+        station: SavedStation,
+        forceRefresh: Boolean = false
+    ): FuelmapStationResult =
         withContext(Dispatchers.IO) {
             try {
-                var activeVersion = getMetaVersion()
+                var activeVersion = getMetaVersion(forceRefresh = forceRefresh)
                 var fmId = station.fuelmapId?.takeIf { it.isNotBlank() }
                 var resolvedId: String? = null
+                var matchedTile: FuelmapTileStation? = null
 
                 if (fmId == null) {
                     val matched = findMatchingTileStation(
-                        activeVersion, station.lat, station.lon, station.brand, station.address
+                        activeVersion, station.lat, station.lon, station.brand, station.address,
+                        forceRefresh = forceRefresh
                     )
                     if (matched != null) {
                         fmId = matched.id
                         resolvedId = matched.id
+                        matchedTile = matched
                     } else {
                         return@withContext FuelmapStationResult(
                             quote = null,
-                            error = "Δεν αντιστοιχίστηκε στο fuelmap.gr"
+                            error = "Δεν βρέθηκε αντιστοίχιση"
                         )
                     }
                 }
 
                 val now = System.currentTimeMillis()
-                detailCache["$activeVersion:$fmId"]?.let {
-                    if ((now - it.savedAtMs) < DETAIL_TTL_MS) {
-                        return@withContext FuelmapStationResult(it.value, resolvedId, null)
+                if (!forceRefresh) {
+                    detailCache["$activeVersion:$fmId"]?.let {
+                        if ((now - it.savedAtMs) < DETAIL_TTL_MS) {
+                            return@withContext FuelmapStationResult(it.value, resolvedId, null)
+                        }
                     }
                 }
 
-                var (code, body) = fetchStationDetailById(activeVersion, fmId)
-                // Αν το fuelmap άλλαξε station hash ή version, κάνουμε 1 αυτόματη επανα-αντιστοίχιση
+                var (code, body) = fetchStationDetailById(activeVersion, fmId, forceRefresh = forceRefresh)
                 if (code == 400 || code == 404 || body.contains("Invalid API parameters", ignoreCase = true)) {
                     activeVersion = getMetaVersion(forceRefresh = true)
                     val rematch = findMatchingTileStation(
-                        activeVersion, station.lat, station.lon, station.brand, station.address
+                        activeVersion, station.lat, station.lon, station.brand, station.address,
+                        forceRefresh = true
                     )
                     if (rematch != null) {
                         fmId = rematch.id
                         resolvedId = rematch.id
-                        val retry = fetchStationDetailById(activeVersion, fmId)
+                        matchedTile = rematch
+                        val retry = fetchStationDetailById(activeVersion, fmId, forceRefresh = true)
                         code = retry.first
                         body = retry.second
                     }
                 }
 
-                if (code !in 200..299) {
-                    return@withContext FuelmapStationResult(
-                        quote = null,
-                        error = "fuelmap HTTP $code"
-                    )
+                if (code in 200..299) {
+                    val q = parseStationDetailJson(body)
+                    if (q != null) {
+                        detailCache["$activeVersion:$fmId"] = CachedEntry(now, q)
+                        return@withContext FuelmapStationResult(q, resolvedId, null)
+                    }
                 }
 
-                val q = parseStationDetailJson(body)
-                if (q != null) {
-                    detailCache["$activeVersion:$fmId"] = CachedEntry(now, q)
-                    FuelmapStationResult(q, resolvedId, null)
-                } else {
-                    FuelmapStationResult(null, resolvedId, "Δεν βρέθηκε 95 στο fuelmap.gr")
+                // Fallback to live tile preview price if detail endpoint failed or returned no offers
+                val fallbackTile = matchedTile ?: findMatchingTileStation(
+                    activeVersion, station.lat, station.lon, station.brand, station.address,
+                    forceRefresh = forceRefresh
+                )
+                val tilePrice = fallbackTile?.previewPrice
+                if (tilePrice != null && tilePrice in 0.8..3.5) {
+                    val tileQuote = SourcePriceQuote(
+                        source = PriceSource.FUELMAP,
+                        priceEur = tilePrice,
+                        fuelName = "Αμόλυβδη 95 (χάρτης)",
+                        declaredAtEpochMs = null,
+                        uploadedAtRaw = null,
+                        isRegular95 = true,
+                        isTimestampEstimated = true
+                    )
+                    return@withContext FuelmapStationResult(tileQuote, resolvedId ?: fallbackTile.id, null)
                 }
+
+                FuelmapStationResult(
+                    quote = null,
+                    resolvedFuelmapId = resolvedId,
+                    error = if (code !in 200..299) "HTTP $code" else "Δεν βρέθηκε 95"
+                )
             } catch (e: Exception) {
                 FuelmapStationResult(
                     quote = null,
-                    error = e.message ?: "Σφάλμα fuelmap.gr"
+                    error = e.message ?: "Σφάλμα δικτύου"
                 )
             }
         }
@@ -279,21 +352,35 @@ object FuelmapClient {
         val rawDeclared: String?
     )
 
-    private fun parseIsoUtcToEpochMs(raw: String?): Long? {
+    private fun parseUtcToEpochMs(raw: String?): Long? {
         if (raw.isNullOrBlank()) return null
         val s = raw.trim()
-        return try {
-            OffsetDateTime.parse(s).toInstant().toEpochMilli()
-        } catch (_: Exception) {
-            try {
-                Instant.parse(s).toEpochMilli()
-            } catch (_: Exception) {
-                null
+        runCatching { return OffsetDateTime.parse(s).toInstant().toEpochMilli() }
+        runCatching { return Instant.parse(s).toEpochMilli() }
+        for (fmt in utcPatterns) {
+            runCatching {
+                val ldt = LocalDateTime.parse(s, fmt)
+                return ldt.toInstant(ZoneOffset.UTC).toEpochMilli()
             }
         }
+        return null
+    }
+
+    private fun parseAthensTextToEpochMs(raw: String?): Long? {
+        if (raw.isNullOrBlank()) return null
+        val s = raw.trim()
+        parseUtcToEpochMs(s)?.let { return it }
+        for (fmt in athensTextPatterns) {
+            runCatching {
+                val ldt = LocalDateTime.parse(s, fmt)
+                return ldt.atZone(GeoMatchUtils.ATHENS_ZONE).toInstant().toEpochMilli()
+            }
+        }
+        return null
     }
 
     private fun parseStationDetailJson(jsonText: String): SourcePriceQuote? {
+        if (jsonText.isBlank()) return null
         val root = JSONObject(jsonText)
         if (root.has("error")) return null
         val st = root.optJSONObject("station") ?: return null
@@ -308,29 +395,43 @@ object FuelmapClient {
             if (price.isNaN() || price !in 0.8..3.5) continue
             val product = o.optString("product", "Αμόλυβδη 95").trim()
             val tier = GeoMatchUtils.classify95ProductTier(product)
-            val declRaw = o.optString("declared_at_utc", "").takeIf { it.isNotBlank() }
+            val declUtcRaw = o.optString("declared_at_utc", "").takeIf { it.isNotBlank() }
+            val declTextRaw = o.optString("declared_at_text", "").takeIf { it.isNotBlank() }
             val capRaw = o.optString("captured_at_utc", "").takeIf { it.isNotBlank() }
+            val declEpoch = parseUtcToEpochMs(declUtcRaw) ?: parseAthensTextToEpochMs(declTextRaw)
+            val capEpoch = parseUtcToEpochMs(capRaw)
             list95.add(
                 ParsedOffer(
                     tier = tier,
                     product = product.ifBlank { "Αμόλυβδη 95" },
                     price = price,
-                    declaredEpochMs = parseIsoUtcToEpochMs(declRaw),
-                    capturedEpochMs = parseIsoUtcToEpochMs(capRaw),
-                    rawDeclared = declRaw ?: o.optString("declared_at_text", "").takeIf { it.isNotBlank() }
+                    declaredEpochMs = declEpoch,
+                    capturedEpochMs = capEpoch,
+                    rawDeclared = declUtcRaw ?: declTextRaw
                 )
             )
         }
         if (list95.isEmpty()) return null
 
-        val bestTier = list95.minOf { it.tier }
-        val chosen = list95
-            .filter { it.tier == bestTier }
-            .sortedWith(
-                compareByDescending<ParsedOffer> { it.declaredEpochMs ?: it.capturedEpochMs ?: Long.MIN_VALUE }
-                    .thenBy { it.price }
-            )
-            .firstOrNull() ?: return null
+        // Pool all regular 95 offers (tier 0 & 1) together so a stale tier 0 never hides a newer tier 1 regular 95
+        val regularPool = list95.filter { it.tier <= 1 }
+        val activePool = if (regularPool.isNotEmpty()) regularPool else list95
+
+        val chosen = activePool.sortedWith { a, b ->
+            val aTs = a.declaredEpochMs ?: a.capturedEpochMs ?: Long.MIN_VALUE
+            val bTs = b.declaredEpochMs ?: b.capturedEpochMs ?: Long.MIN_VALUE
+            // If timestamps differ by more than 12 hours, ALWAYS take the newer declaration
+            val diffMs = bTs - aTs
+            if (abs(diffMs) > 12L * 3600L * 1000L) {
+                if (diffMs > 0L) 1 else -1
+            } else {
+                // Within 12 hours, prefer plain tier 0 over soft-marketing tier 1, then newest, then lowest price
+                val tierCmp = a.tier.compareTo(b.tier)
+                if (tierCmp != 0) tierCmp
+                else if (diffMs != 0L) (if (diffMs > 0L) 1 else -1)
+                else a.price.compareTo(b.price)
+            }
+        }.firstOrNull() ?: return null
 
         val useDeclared = chosen.declaredEpochMs != null
         val effectiveEpoch = chosen.declaredEpochMs ?: chosen.capturedEpochMs
@@ -362,7 +463,7 @@ object FuelmapClient {
                 try {
                     all.addAll(fetchTile(version, tx, ty))
                 } catch (_: Exception) {
-                    // Αγνοούμε μεμονωμένο σφάλμα tile
+                    // Ignore single tile error
                 }
             }
 

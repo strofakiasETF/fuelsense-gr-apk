@@ -8,7 +8,9 @@ import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 
 object FuelGrClient {
@@ -16,21 +18,39 @@ object FuelGrClient {
     private const val API_SIG = "google/coral/coral:14/UQ1A.240205.004/1709778835:userdebug/release-keys"
     private const val API_APKSIG = "UPJ2YQunu9eGXu8a/WOiVNAZlYA="
 
-    private val dtInputFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val dtFormats = listOf(
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm")
+    )
 
-    private fun httpGet(urlStr: String): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+    private fun httpGet(urlStr: String, cacheBust: Boolean = true): String {
+        val finalUrl = if (cacheBust) {
+            val sep = if (urlStr.contains("?")) "&" else "?"
+            "$urlStr${sep}_t=${System.currentTimeMillis()}"
+        } else {
+            urlStr
+        }
+        val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 12000
             readTimeout = 12000
+            useCaches = false
             setRequestProperty("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 14)")
+            setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+            setRequestProperty("Pragma", "no-cache")
         }
         return try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             if (code !in 200..299) {
-                throw IllegalStateException("deixto HTTP $code")
+                throw IllegalStateException("HTTP $code")
             }
             body
         } finally {
@@ -53,11 +73,23 @@ object FuelGrClient {
         val previewPrice95: Double?
     )
 
-    suspend fun fetchStationQuote(station: SavedStation): DeixtoStationResult =
+    private fun fetchDetailById(gsid: String): SourcePriceQuote? {
+        val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
+            URLEncoder.encode(API_DEV, "UTF-8")
+        }&gsid=${URLEncoder.encode(gsid, "UTF-8")}"
+        val xml = httpGet(url, cacheBust = true)
+        return parseStationPricesXml(xml)
+    }
+
+    suspend fun fetchStationQuote(
+        station: SavedStation,
+        forceRefresh: Boolean = false
+    ): DeixtoStationResult =
         withContext(Dispatchers.IO) {
             try {
                 var targetId = station.deixtoId?.takeIf { it.isNotBlank() }
                 var resolvedId: String? = null
+                var matchedFallback: DeixtoNearbyStation? = null
 
                 if (targetId == null) {
                     val matched = findMatchingStationByCoords(
@@ -66,28 +98,51 @@ object FuelGrClient {
                     if (matched != null) {
                         targetId = matched.id
                         resolvedId = matched.id
+                        matchedFallback = matched
                     } else {
                         return@withContext DeixtoStationResult(
                             quote = null,
-                            error = "Δεν αντιστοιχίστηκε στο deixto.gr"
+                            error = "Δεν βρέθηκε αντιστοίχιση"
                         )
                     }
                 }
 
-                val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
-                    URLEncoder.encode(API_DEV, "UTF-8")
-                }&gsid=${URLEncoder.encode(targetId, "UTF-8")}"
-                val xml = httpGet(url)
-                val q = parseStationPricesXml(xml)
+                var q = runCatching { fetchDetailById(targetId) }.getOrNull()
+
+                // If detail endpoint returned empty/error, attempt coordinate rematch once
+                if (q == null) {
+                    val rematch = matchedFallback ?: findMatchingStationByCoords(
+                        station.lat, station.lon, station.brand, station.address
+                    )
+                    if (rematch != null) {
+                        if (rematch.id != targetId) {
+                            resolvedId = rematch.id
+                            q = runCatching { fetchDetailById(rematch.id) }.getOrNull()
+                        }
+                        // Fallback to live previewPrice95 from get_data_v4.php if detail endpoint failed
+                        if (q == null && rematch.previewPrice95 != null && rematch.previewPrice95 in 0.8..3.5) {
+                            q = SourcePriceQuote(
+                                source = PriceSource.DEIXTO,
+                                priceEur = rematch.previewPrice95,
+                                fuelName = "Αμόλυβδη 95 (λίστα)",
+                                declaredAtEpochMs = null,
+                                uploadedAtRaw = null,
+                                isRegular95 = true,
+                                isTimestampEstimated = true
+                            )
+                        }
+                    }
+                }
+
                 DeixtoStationResult(
                     quote = q,
                     resolvedDeixtoId = resolvedId,
-                    error = if (q == null) "Δεν βρέθηκε 95 στο deixto.gr" else null
+                    error = if (q == null) "Δεν βρέθηκε 95" else null
                 )
             } catch (e: Exception) {
                 DeixtoStationResult(
                     quote = null,
-                    error = e.message ?: "Σφάλμα deixto.gr"
+                    error = e.message ?: "Σφάλμα δικτύου"
                 )
             }
         }
@@ -101,6 +156,7 @@ object FuelGrClient {
     )
 
     private fun parseStationPricesXml(xml: String): SourcePriceQuote? {
+        if (xml.isBlank() || !xml.contains("<fuel", ignoreCase = true)) return null
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
@@ -124,8 +180,8 @@ object FuelGrClient {
                         curType = parser.getAttributeValue(null, "type") ?: ""
                         curIsPr = (parser.getAttributeValue(null, "isPr") ?: "0") == "1"
                         curName = ""
-                        curPrice = Double.NaN
-                        curDu = ""
+                        curPrice = parser.getAttributeValue(null, "pr")?.replace(",", ".")?.toDoubleOrNull() ?: Double.NaN
+                        curDu = parser.getAttributeValue(null, "du")?.trim() ?: ""
                     }
                 }
                 XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
@@ -159,30 +215,43 @@ object FuelGrClient {
                     .thenBy { it.price }
             ).firstOrNull()
         }
-        val regular95 = pickBest(fuels.filter { it.type == "1" && !it.isPremium })
-        val fallback95 = pickBest(fuels.filter { it.type == "1" })
-        val chosen = regular95 ?: fallback95 ?: return null
+
+        // Filter type == "1" (Unleaded 95); also filter out strict premium names even if isPr wasn't flagged
+        val all95 = fuels.filter { it.type == "1" }
+        val regular95 = pickBest(all95.filter { !it.isPremium && GeoMatchUtils.classify95ProductTier(it.name) <= 1 })
+        val softRegular95 = pickBest(all95.filter { !it.isPremium })
+        val fallback95 = pickBest(all95)
+        val chosen = regular95 ?: softRegular95 ?: fallback95 ?: return null
 
         val epochMs = parseAthensTimestampToEpochMs(chosen.uploadedAt)
+        val isRegular = !chosen.isPremium && GeoMatchUtils.classify95ProductTier(chosen.name) <= 1
         return SourcePriceQuote(
             source = PriceSource.DEIXTO,
             priceEur = chosen.price,
             fuelName = chosen.name.ifBlank { "Αμόλυβδη 95" },
             declaredAtEpochMs = epochMs,
             uploadedAtRaw = chosen.uploadedAt,
-            isRegular95 = !chosen.isPremium,
+            isRegular95 = isRegular,
             isTimestampEstimated = false
         )
     }
 
     private fun parseAthensTimestampToEpochMs(raw: String): Long? {
-        if (raw.isBlank()) return null
-        return try {
-            val ldt = LocalDateTime.parse(raw.trim(), dtInputFmt)
-            ldt.atZone(GeoMatchUtils.ATHENS_ZONE).toInstant().toEpochMilli()
-        } catch (_: Exception) {
-            null
+        val s = raw.trim()
+        if (s.isBlank()) return null
+
+        // Try ISO-8601 with offset / Z first
+        runCatching { return OffsetDateTime.parse(s).toInstant().toEpochMilli() }
+        runCatching { return Instant.parse(s).toEpochMilli() }
+
+        // Try local Athens date-time patterns
+        for (fmt in dtFormats) {
+            runCatching {
+                val ldt = LocalDateTime.parse(s, fmt)
+                return ldt.atZone(GeoMatchUtils.ATHENS_ZONE).toInstant().toEpochMilli()
+            }
         }
+        return null
     }
 
     suspend fun searchNearbyRaw(lat: Double, lon: Double): List<DeixtoNearbyStation> =
@@ -193,7 +262,7 @@ object FuelGrClient {
                 "&dSig=${URLEncoder.encode(API_SIG, "UTF-8")}" +
                 "&iLoc=unknown" +
                 "&apkSig=${URLEncoder.encode(API_APKSIG, "UTF-8")}"
-            val xml = httpGet(url)
+            val xml = httpGet(url, cacheBust = true)
             parseNearbyStationsXml(xml)
         }
 

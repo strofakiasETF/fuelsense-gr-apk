@@ -235,7 +235,11 @@ object ForecastEngine {
      */
     private fun tryFetchMinistryBulletinNowcast(referenceRetailEur: Double): BulletinNowcast? {
         return runCatching {
-            val html = httpGet(FUELPRICES_BULLETIN_URL, timeoutMs = 6000)
+            val html = runCatching {
+                httpGet("https://www.fuelprices.gr/deltia_d.view", timeoutMs = 5000)
+            }.getOrElse {
+                httpGet(FUELPRICES_BULLETIN_URL, timeoutMs = 5000)
+            }
             // Look for DD/MM/YYYY date near latest bulletin
             val dateRegex = Regex("""(\d{2})/(\d{2})/(20\d{2})""")
             val foundDate = dateRegex.findAll(html).mapNotNull { m ->
