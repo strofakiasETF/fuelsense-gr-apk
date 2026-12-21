@@ -12,18 +12,42 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.TreeMap
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
 
 object ForecastEngine {
     private const val IMMED_CSV_URL =
         "https://raw.githubusercontent.com/iMEdD-Lab/fuel_prices_data/main/national/prices_of_petrol.csv"
 
+    private const val REMOTE_MODEL_V6_URL =
+        "https://raw.githubusercontent.com/strofakiasETF/fuelsense-gr-apk/main/app/src/main/assets/model_params-v6.json"
+
+    // Official Ministry of Development daily price bulletin (optional best-effort same-day nowcast)
+    private const val FUELPRICES_BULLETIN_URL =
+        "http://www.fuelprices.gr/deltia_d.view"
+
+    private const val DEFAULT_VAT = 0.24
+    private const val DEFAULT_EFK_EUR_L = 0.700
+    private const val MEMORY_CACHE_TTL_MS = 15L * 60L * 1000L
+
+    @Volatile
+    private var lastCachedResult: MarketForecastResult? = null
+    @Volatile
+    private var lastCachedAtMs: Long = 0L
+
     private data class HorizonModel(
         val days: Int,
         val dirAccPct: Double,
+        val maeEurL: Double,
+        val corrR: Double,
         val intercept: Double,
         val features: List<String>,
         val mean: DoubleArray,
@@ -31,11 +55,33 @@ object ForecastEngine {
         val coef: DoubleArray
     )
 
-    private fun httpGet(urlStr: String): String {
+    private data class LoadedModelBundle(
+        val versionLabel: String,
+        val ecmMode: String, // "gross" (v5) or "net_pretax" (v6)
+        val vat: Double,
+        val efkEurL: Double,
+        val trainedUntil: String,
+        val horizons: Map<Int, HorizonModel>
+    )
+
+    private data class BulletinNowcast(
+        val date: LocalDate,
+        val retailAvg95: Double,
+        val wholesaleUsed: Boolean
+    )
+
+    private data class RolloverCleanResult(
+        val brentClean: List<Double>,
+        val rbobClean: List<Double>,
+        val rollDates: List<LocalDate>
+    )
+
+    private fun httpGet(urlStr: String, timeoutMs: Int = 15000): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 15000
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            instanceFollowRedirects = true
             setRequestProperty(
                 "User-Agent",
                 "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -52,12 +98,17 @@ object ForecastEngine {
         }
     }
 
-    private fun loadModels(context: Context): Map<Int, HorizonModel> {
-        val jsonStr = context.assets.open("model_params-v5.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    private fun parseModelBundle(jsonStr: String): LoadedModelBundle {
         val root = JSONObject(jsonStr)
+        val versionLabel = root.optString("version", "v5")
+        val ecmMode = root.optString("ecm_mode", "gross")
+        val vat = root.optDouble("tax_vat", DEFAULT_VAT)
+        val efk = root.optDouble("tax_efk_eur_l", DEFAULT_EFK_EUR_L)
+        val trainedUntil = root.optString("generated_from_last_date", "—")
         val horizonsObj = root.getJSONObject("horizons")
+
         val map = linkedMapOf<Int, HorizonModel>()
-        for (d in listOf(1, 2, 3, 5)) {
+        for (d in listOf(1, 2, 3, 5, 7, 10)) {
             val key = "+${d}d"
             if (!horizonsObj.has(key)) continue
             val h = horizonsObj.getJSONObject(key)
@@ -71,7 +122,9 @@ object ForecastEngine {
             val coefs = DoubleArray(cArr.length()) { cArr.getDouble(it) }
             map[d] = HorizonModel(
                 days = d,
-                dirAccPct = h.optDouble("dir_acc_pct", 90.0),
+                dirAccPct = h.optDouble("dir_acc_pct", 88.0),
+                maeEurL = h.optDouble("mae_eur_l", 0.004),
+                corrR = h.optDouble("corr_r", 0.80),
                 intercept = h.getDouble("intercept"),
                 features = feats,
                 mean = means,
@@ -79,7 +132,52 @@ object ForecastEngine {
                 coef = coefs
             )
         }
-        return map
+        if (map.isEmpty()) throw IllegalStateException("Empty model horizons")
+        return LoadedModelBundle(
+            versionLabel = versionLabel,
+            ecmMode = ecmMode,
+            vat = vat,
+            efkEurL = efk,
+            trainedUntil = trainedUntil,
+            horizons = map
+        )
+    }
+
+    /**
+     * Loads the freshest valid model parameters:
+     * 1) Remote auto-retrained model_params-v6.json (cached 24h locally)
+     * 2) Bundled asset model_params-v6.json (if shipped)
+     * 3) Bundled asset model_params-v5.json (guaranteed fallback)
+     */
+    private fun loadModels(context: Context, forceRemoteCheck: Boolean): LoadedModelBundle {
+        // 1. Cached remote v6 if fresh
+        if (!forceRemoteCheck && ForecastHistoryStore.isRemoteModelCacheFresh(context)) {
+            ForecastHistoryStore.loadRemoteModelJson(context)?.let { cached ->
+                runCatching { return parseModelBundle(cached) }
+            }
+        }
+
+        // 2. Try fetching remote auto-retrained v6 model (non-blocking short timeout)
+        runCatching {
+            val remoteTxt = httpGet(REMOTE_MODEL_V6_URL, timeoutMs = 6000)
+            val parsed = parseModelBundle(remoteTxt)
+            ForecastHistoryStore.saveRemoteModelJson(context, remoteTxt)
+            return parsed
+        }
+
+        // 3. Fallback to any previously cached remote v6 model
+        ForecastHistoryStore.loadRemoteModelJson(context)?.let { cached ->
+            runCatching { return parseModelBundle(cached) }
+        }
+
+        // 4. Fallback to bundled assets (v6 if present, else v5)
+        for (assetName in listOf("model_params-v6.json", "model_params-v5.json")) {
+            runCatching {
+                val txt = context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                return parseModelBundle(txt)
+            }
+        }
+        throw IllegalStateException("Δεν βρέθηκαν παράμετροι μοντέλου")
     }
 
     private fun fetchYahooDailyClose(symbol: String): TreeMap<LocalDate, Double> {
@@ -131,6 +229,83 @@ object ForecastEngine {
         return rawMap
     }
 
+    /**
+     * Best-effort optional same-day check against the Ministry of Development daily bulletin (fuelprices.gr).
+     * Strictly guarded by sanity bounds so it can only improve freshness and never break forecasts.
+     */
+    private fun tryFetchMinistryBulletinNowcast(referenceRetailEur: Double): BulletinNowcast? {
+        return runCatching {
+            val html = httpGet(FUELPRICES_BULLETIN_URL, timeoutMs = 6000)
+            // Look for DD/MM/YYYY date near latest bulletin
+            val dateRegex = Regex("""(\d{2})/(\d{2})/(20\d{2})""")
+            val foundDate = dateRegex.findAll(html).mapNotNull { m ->
+                runCatching {
+                    LocalDate.of(
+                        m.groupValues[3].toInt(),
+                        m.groupValues[2].toInt(),
+                        m.groupValues[1].toInt()
+                    )
+                }.getOrNull()
+            }.maxOrNull() ?: return@runCatching null
+
+            // Match Unleaded 95 row value (e.g. "95 οκτ" ... "1,852" or "1.852")
+            val u95Regex = Regex(
+                """(?:Αμόλυβδη\s*95|95\s*οκτ)[\s\S]{0,160}?([12][.,]\d{3})""",
+                RegexOption.IGNORE_CASE
+            )
+            val m = u95Regex.find(html) ?: return@runCatching null
+            val parsedPrice = m.groupValues[1].replace(",", ".").toDoubleOrNull() ?: return@runCatching null
+            if (parsedPrice !in 1.00..3.20) return@runCatching null
+            if (abs(parsedPrice - referenceRetailEur) > 0.12) return@runCatching null
+
+            val hasWholesaleMention = html.contains("Διυλιστ", ignoreCase = true) ||
+                html.contains("Χονδρικ", ignoreCase = true)
+
+            BulletinNowcast(
+                date = foundDate,
+                retailAvg95 = parsedPrice,
+                wholesaleUsed = hasWholesaleMention
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Detects and ratio-back-adjusts artificial single-day futures rollover steps in RB=F and BZ=F.
+     * Matches scripts/retrain_model.py identically.
+     */
+    private fun cleanFuturesRollovers(
+        dates: List<LocalDate>,
+        brentUsd: List<Double>,
+        rbobUsd: List<Double>
+    ): RolloverCleanResult {
+        val b = brentUsd.toMutableList()
+        val r = rbobUsd.toMutableList()
+        val rollDates = mutableListOf<LocalDate>()
+
+        for (i in 1 until dates.size) {
+            val dom = dates[i].dayOfMonth
+            val inRollWindow = (dom >= 24 || dom <= 4)
+            if (!inRollWindow) continue
+            if (b[i - 1] <= 0.0 || r[i - 1] <= 0.0 || b[i] <= 0.0 || r[i] <= 0.0) continue
+
+            val rbRet = ln(r[i] / r[i - 1])
+            val brRet = ln(b[i] / b[i - 1])
+
+            if (abs(rbRet) >= 0.055 && abs(rbRet - brRet) >= 0.045) {
+                val expectedR = r[i - 1] * exp(brRet)
+                val ratio = r[i] / expectedR
+                for (j in 0 until i) r[j] *= ratio
+                rollDates.add(dates[i])
+            } else if (abs(brRet) >= 0.065 && abs(brRet - rbRet) >= 0.055) {
+                val expectedB = b[i - 1] * exp(rbRet)
+                val ratio = b[i] / expectedB
+                for (j in 0 until i) b[j] *= ratio
+                rollDates.add(dates[i])
+            }
+        }
+        return RolloverCleanResult(b, r, rollDates)
+    }
+
     // 3x3 OLS solver: y ~ b0 + b1*x1 + b2*x2 (for rolling 180-day ECM gap)
     private fun solveOls3(x1: DoubleArray, x2: DoubleArray, y: DoubleArray, start: Int, end: Int): DoubleArray {
         val n = (end - start).toDouble()
@@ -149,7 +324,6 @@ object ForecastEngine {
             doubleArrayOf(s1, s11, s12, s1y),
             doubleArrayOf(s2, s12, s22, s2y)
         )
-        // Gaussian elimination with partial pivoting
         for (col in 0 until 3) {
             var pivot = col
             for (r in col + 1 until 3) {
@@ -169,32 +343,143 @@ object ForecastEngine {
         return doubleArrayOf(m[0][3], m[1][3], m[2][3])
     }
 
-    suspend fun computeMarketForecast(context: Context, tankLiters: Double): MarketForecastResult =
+    /**
+     * Instant local recalculation when user taps a different tank size (20L/30L/40L/50L),
+     * avoiding redundant Yahoo Finance / iMEdD network calls.
+     */
+    fun rescaleForTankLiters(existing: MarketForecastResult, newTankLiters: Double): MarketForecastResult {
+        if (existing.error != null || existing.horizons.isEmpty()) {
+            return existing.copy(tankLiters = newTankLiters)
+        }
+        val updatedHorizons = existing.horizons.map { h ->
+            h.copy(deltaForTankEur = h.deltaEurPerL * newTankLiters)
+        }
+        val decision = buildHeadlineDecision(
+            horizons = updatedHorizons,
+            tankLiters = newTankLiters,
+            confidenceLevel = existing.confidenceLevel
+        )
+        return existing.copy(
+            tankLiters = newTankLiters,
+            horizons = updatedHorizons,
+            overallSignal = decision.signal,
+            headline = decision.headline,
+            subline = decision.subline,
+            bestActionGainEur = decision.gainEur,
+            refThresholdEurL = decision.refThreshold
+        )
+    }
+
+    private data class HeadlineDecision(
+        val signal: ForecastSignal,
+        val headline: String,
+        val subline: String,
+        val gainEur: Double,
+        val refThreshold: Double
+    )
+
+    private fun buildHeadlineDecision(
+        horizons: List<HorizonForecast>,
+        tankLiters: Double,
+        confidenceLevel: ConfidenceLevel
+    ): HeadlineDecision {
+        val f2 = horizons.firstOrNull { it.horizonDays == 2 }
+        val f3 = horizons.firstOrNull { it.horizonDays == 3 }
+        val refDelta = when {
+            f2 != null && f3 != null -> {
+                // Pick the horizon with stronger signal-to-threshold ratio
+                val ratio2 = abs(f2.deltaEurPerL) / max(f2.thresholdEurL, 0.001)
+                val ratio3 = abs(f3.deltaEurPerL) / max(f3.thresholdEurL, 0.001)
+                if (ratio3 > ratio2) f3 else f2
+            }
+            else -> f2 ?: f3 ?: horizons.first()
+        }
+
+        // Check if +2d and +3d strongly disagree in direction
+        val horizonsConflict = f2 != null && f3 != null &&
+            ((f2.deltaEurPerL > 0.002 && f3.deltaEurPerL < -0.002) ||
+                (f2.deltaEurPerL < -0.002 && f3.deltaEurPerL > 0.002))
+
+        // Require both per-liter MAE threshold AND meaningful tank savings (>= 0.25€ for >=30L)
+        val minTankGainEur = max(0.15, min(0.25, tankLiters * 0.0085))
+        val gainEur = abs(refDelta.deltaForTankEur)
+        val exceedsThreshold = abs(refDelta.deltaEurPerL) >= refDelta.thresholdEurL && gainEur >= minTankGainEur
+
+        val overall = when {
+            horizonsConflict && abs(refDelta.deltaEurPerL) < refDelta.thresholdEurL * 1.6 -> ForecastSignal.NEUTRAL
+            confidenceLevel == ConfidenceLevel.LOW && abs(refDelta.deltaEurPerL) < refDelta.thresholdEurL * 1.5 -> ForecastSignal.NEUTRAL
+            !exceedsThreshold -> ForecastSignal.NEUTRAL
+            refDelta.deltaEurPerL < 0.0 -> ForecastSignal.WAIT
+            else -> ForecastSignal.FILL_NOW
+        }
+
+        val (headline, subline) = when (overall) {
+            ForecastSignal.WAIT -> "ΠΕΡΙΜΕΝΕ ${refDelta.horizonDays} ΜΕΡΕΣ" to
+                "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
+            ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to
+                "Αναμενόμενη άνοδος +${String.format(Locale.US, "%.2f", refDelta.deltaPct)}% — γλιτώνεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
+            ForecastSignal.NEUTRAL -> {
+                val reason = when {
+                    horizonsConflict -> "Μικτά σήματα (+2μ/+3μ διαφωνούν) — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
+                    confidenceLevel == ConfidenceLevel.LOW -> "Χαμηλή βεβαιότητα αγοράς — προτίμησε απλώς το φθηνότερο πρατήριο"
+                    else -> "Μικρή μεταβολή (<${String.format(Locale.US, "%.3f", refDelta.thresholdEurL)} €/L ή <${String.format(Locale.US, "%.2f", minTankGainEur)}€) — βάλε στο φθηνότερο πρατήριο"
+                }
+                "ΣΤΑΘΕΡΕΣ ΤΙΜΕΣ" to reason
+            }
+        }
+        return HeadlineDecision(overall, headline, subline, gainEur, refDelta.thresholdEurL)
+    }
+
+    suspend fun computeMarketForecast(
+        context: Context,
+        tankLiters: Double,
+        forceRefresh: Boolean = false
+    ): MarketForecastResult =
         withContext(Dispatchers.IO) {
+            // Serve 15-min memory cache when not force-refreshing
+            val cached = lastCachedResult
+            if (!forceRefresh && cached != null && cached.error == null &&
+                (System.currentTimeMillis() - lastCachedAtMs) < MEMORY_CACHE_TTL_MS
+            ) {
+                return@withContext rescaleForTankLiters(cached, tankLiters)
+            }
+
             try {
-                val models = loadModels(context)
+                val bundleDef = async { loadModels(context, forceRemoteCheck = forceRefresh) }
                 val retailDef = async { fetchGreeceRetailDaily() }
                 val brentDef = async { fetchYahooDailyClose("BZ=F") }
                 val rbobDef = async { fetchYahooDailyClose("RB=F") }
                 val fxDef = async { fetchYahooDailyClose("EURUSD=X") }
 
+                val bundle = bundleDef.await()
                 val retailRaw = retailDef.await()
                 val brentRaw = brentDef.await()
                 val rbobRaw = rbobDef.await()
                 val fxRaw = fxDef.await()
 
-                // 1. Trading-day alignment (4-trading-day refinery rule BEFORE weekend forward-fill)
+                val diagnostics = mutableListOf<String>()
+
+                // Optional same-day Ministry bulletin nowcast if fresher than iMEdD CSV
+                var wholesaleMention = false
+                val immedLastDate = retailRaw.lastKey()
+                val immedLastPrice = retailRaw[immedLastDate] ?: 1.80
+                val nowcast = tryFetchMinistryBulletinNowcast(immedLastPrice)
+                if (nowcast != null && nowcast.date.isAfter(immedLastDate)) {
+                    retailRaw[nowcast.date] = nowcast.retailAvg95
+                    wholesaleMention = nowcast.wholesaleUsed
+                    diagnostics.add("Live δελτίο ΥΠΑΝ (${nowcast.date.format(DateTimeFormatter.ofPattern("dd/MM"))})")
+                }
+
+                // 1. Trading-day alignment & Futures Rollover cleaning
                 val allTradingDates = sortedSetOf<LocalDate>().apply {
                     addAll(brentRaw.keys)
                     addAll(rbobRaw.keys)
                     addAll(fxRaw.keys)
                 }
                 val tdDates = mutableListOf<LocalDate>()
-                val tdBrentEur = mutableListOf<Double>()
-                val tdRbobEur = mutableListOf<Double>()
+                val tdBrentUsdRaw = mutableListOf<Double>()
+                val tdRbobUsdRaw = mutableListOf<Double>()
                 val tdFx = mutableListOf<Double>()
-                val tdBrentUsd = mutableListOf<Double>()
-                val tdRbobUsd = mutableListOf<Double>()
 
                 var lastB: Double? = null
                 var lastR: Double? = null
@@ -206,12 +491,24 @@ object ForecastEngine {
                     fxRaw[d]?.let { lastFx = it }
                     if (lastB != null && lastR != null && lastFx != null) {
                         tdDates.add(d)
-                        tdBrentUsd.add(lastB!!)
-                        tdRbobUsd.add(lastR!!)
+                        tdBrentUsdRaw.add(lastB!!)
+                        tdRbobUsdRaw.add(lastR!!)
                         tdFx.add(lastFx!!)
-                        tdBrentEur.add(lastB!! / (158.987 * lastFx!!))
-                        tdRbobEur.add(lastR!! / (3.78541 * lastFx!!))
                     }
+                }
+
+                val rollCleaned = cleanFuturesRollovers(tdDates, tdBrentUsdRaw, tdRbobUsdRaw)
+                val recentRollCutoff = tdDates.last().minusDays(10)
+                val rolloverRecent = rollCleaned.rollDates.any { !it.isBefore(recentRollCutoff) }
+                if (rolloverRecent) {
+                    diagnostics.add("Rollover futures φιλτραρίστηκε")
+                }
+
+                val tdBrentEur = List(tdDates.size) { i ->
+                    rollCleaned.brentClean[i] / (158.987 * tdFx[i])
+                }
+                val tdRbobEur = List(tdDates.size) { i ->
+                    rollCleaned.rbobClean[i] / (3.78541 * tdFx[i])
                 }
 
                 // 4-trading-day rolling averages
@@ -225,11 +522,18 @@ object ForecastEngine {
                 }
 
                 // 2. Calendar-day alignment over the last ~230 days up to max(retailLast, tradingLast)
-                val endDate = maxOf(retailRaw.lastKey(), tdMap.lastKey())
+                val retailLastDate = retailRaw.lastKey()
+                val tradingLastDate = tdMap.lastKey()
+                val endDate = maxOf(retailLastDate, tradingLastDate)
                 val startDate = endDate.minusDays(230)
 
+                val retailLagDays = ChronoUnit.DAYS.between(retailLastDate, endDate).toInt().coerceAtLeast(0)
+                if (retailLagDays >= 2) {
+                    diagnostics.add("Μ.Ο. Ελλάδας με καθυστέρηση ${retailLagDays}ημ")
+                }
+
                 val calDates = mutableListOf<LocalDate>()
-                val retailArr = mutableListOf<Double>()
+                val retailGrossArr = mutableListOf<Double>()
                 val b4Arr = mutableListOf<Double>()
                 val r4Arr = mutableListOf<Double>()
                 val m4Arr = mutableListOf<Double>()
@@ -239,12 +543,14 @@ object ForecastEngine {
                 var curRet = retailRaw.floorEntry(startDate)?.value ?: retailRaw.firstEntry().value
                 var curTd = tdMap.floorEntry(startDate)?.value ?: tdMap.firstEntry().value
 
+                var retailLastIdx = -1
                 var d = startDate
                 while (!d.isAfter(endDate)) {
                     retailRaw[d]?.let { curRet = it }
                     tdMap[d]?.let { curTd = it }
+                    if (d == retailLastDate) retailLastIdx = calDates.size
                     calDates.add(d)
-                    retailArr.add(curRet)
+                    retailGrossArr.add(curRet)
                     b4Arr.add(curTd[0])
                     r4Arr.add(curTd[1])
                     m4Arr.add(curTd[2])
@@ -256,29 +562,40 @@ object ForecastEngine {
                 val n = calDates.size
                 if (n < 195) throw IllegalStateException("Ανεπαρκές ιστορικό ($n ημέρες)")
 
-                val retD = retailArr.toDoubleArray()
+                val retGrossD = retailGrossArr.toDoubleArray()
+                val useNetPreTax = bundle.ecmMode.equals("net_pretax", ignoreCase = true)
+                val retModelD = if (useNetPreTax) {
+                    DoubleArray(n) { i -> (retGrossD[i] / (1.0 + bundle.vat)) - bundle.efkEurL }
+                } else {
+                    retGrossD
+                }
+                if (useNetPreTax) {
+                    diagnostics.add("Net-of-Tax ECM (χωρίς ΕΦΚ/ΦΠΑ)")
+                }
+
                 val b4D = b4Arr.toDoubleArray()
                 val r4D = r4Arr.toDoubleArray()
                 val m4D = m4Arr.toDoubleArray()
                 val fxD = fxArr.toDoubleArray()
                 val crD = crackArr.toDoubleArray()
 
-                // Compute rolling 180-day ECM gap for t and t-3
                 fun gapAt(idx: Int): Double {
-                    val beta = solveOls3(b4D, r4D, retD, idx - 180, idx)
-                    return retD[idx] - (beta[0] + beta[1] * b4D[idx] + beta[2] * r4D[idx])
+                    val beta = solveOls3(b4D, r4D, retModelD, idx - 180, idx)
+                    return retModelD[idx] - (beta[0] + beta[1] * b4D[idx] + beta[2] * r4D[idx])
                 }
 
                 val t = n - 1
+                // Freshness fix: compute retail momentum on the last ACTUAL observed retail date
+                val rIdx = if (retailLastIdx in 10..t) retailLastIdx else t
                 val ecmGapNow = gapAt(t)
                 val ecmGapPrev3 = gapAt(t - 3)
                 val dow = calDates[t].dayOfWeek
                 val isWeekend = if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) 1.0 else 0.0
 
                 val featMap = mapOf(
-                    "ret_1d" to (retD[t] - retD[t - 1]),
-                    "ret_3d" to (retD[t] - retD[t - 3]),
-                    "ret_7d" to (retD[t] - retD[t - 7]),
+                    "ret_1d" to (retModelD[rIdx] - retModelD[rIdx - 1]),
+                    "ret_3d" to (retModelD[rIdx] - retModelD[rIdx - 3]),
+                    "ret_7d" to (retModelD[rIdx] - retModelD[rIdx - 7]),
                     "is_weekend" to isWeekend,
                     "brent_4td_pos_1d" to max(0.0, b4D[t] - b4D[t - 1]),
                     "brent_4td_neg_1d" to min(0.0, b4D[t] - b4D[t - 1]),
@@ -310,67 +627,258 @@ object ForecastEngine {
                     "mix_diff_7d" to (m4D[t] - m4D[t - 7])
                 )
 
-                val curRetail = retD[t]
-                val forecasts = listOf(1, 2, 3, 5).mapNotNull { hDays ->
-                    val m = models[hDays] ?: return@mapNotNull null
-                    var pred = m.intercept
+                val curRetailGross = retGrossD[rIdx]
+                val curNetPreTax = (curRetailGross / (1.0 + bundle.vat)) - bundle.efkEurL
+
+                var maxExtremeCount = 0
+                val allHorizonPreds = linkedMapOf<Int, Pair<Double, Double>>() // hDays -> (deltaEurPerL, maeEurL)
+                val allForecasts = listOf(1, 2, 3, 5, 7, 10).mapNotNull { hDays ->
+                    val m = bundle.horizons[hDays] ?: return@mapNotNull null
+                    var rawPred = m.intercept
+                    var extremeCount = 0
                     for (i in m.features.indices) {
                         val x = featMap[m.features[i]] ?: 0.0
-                        val z = (x - m.mean[i]) / m.scale[i]
-                        pred += z * m.coef[i]
+                        val scale = if (abs(m.scale[i]) < 1e-9) 1.0 else m.scale[i]
+                        val rawZ = (x - m.mean[i]) / scale
+                        if (abs(rawZ) > 3.0) extremeCount++
+                        // Winsorization guard against extreme shocks
+                        val z = rawZ.coerceIn(-3.5, 3.5)
+                        rawPred += z * m.coef[i]
                     }
-                    val pct = (pred / curRetail) * 100.0
+                    if (hDays <= 5 && extremeCount > maxExtremeCount) maxExtremeCount = extremeCount
+
+                    // Convert net-of-tax delta back to gross pump EUR/L if v6 Net-of-Tax ECM
+                    val grossPredRaw = if (useNetPreTax) rawPred * (1.0 + bundle.vat) else rawPred
+                    val maxBound = 0.035 * sqrt(hDays.toDouble())
+                    val pred = grossPredRaw.coerceIn(-maxBound, maxBound)
+                    allHorizonPreds[hDays] = pred to m.maeEurL
+
+                    // Dynamic threshold tied to walk-forward MAE
+                    val dynThreshold = max(0.004, m.maeEurL * 1.15)
+                    val pct = (pred / curRetailGross) * 100.0
                     val eurTank = pred * tankLiters
                     val sig = when {
-                        pred <= -0.004 -> ForecastSignal.WAIT
-                        pred >= 0.004 -> ForecastSignal.FILL_NOW
+                        pred <= -dynThreshold -> ForecastSignal.WAIT
+                        pred >= dynThreshold -> ForecastSignal.FILL_NOW
                         else -> ForecastSignal.NEUTRAL
                     }
                     val lbl = when (hDays) {
                         1 -> "Αύριο (+1μ)"
                         2 -> "Μεθαύριο (+2μ)"
                         3 -> "Σε 3 μέρες"
-                        else -> "Σε 5 μέρες"
+                        5 -> "Σε 5 μέρες"
+                        7 -> "Σε 7 μέρες"
+                        else -> "Σε $hDays μέρες"
                     }
-                    HorizonForecast(hDays, lbl, pred, pct, eurTank, m.dirAccPct, sig)
+                    HorizonForecast(
+                        horizonDays = hDays,
+                        label = lbl,
+                        deltaEurPerL = pred,
+                        deltaPct = pct,
+                        deltaForTankEur = eurTank,
+                        dirAccPct = m.dirAccPct,
+                        signal = sig,
+                        maeEurL = m.maeEurL,
+                        thresholdEurL = dynThreshold
+                    )
+                }
+                val forecasts = allForecasts.filter { it.horizonDays in listOf(1, 2, 3, 5) }
+
+                // Build 20-day actual history (-19..0) + 10-day future forecast (+1..+10) for the chart
+                val shortFmt = DateTimeFormatter.ofPattern("dd/MM")
+                val chartPoints = mutableListOf<PriceChartPoint>()
+                for (offset in -19..0) {
+                    val idx = (rIdx + offset).coerceIn(0, n - 1)
+                    val dt = calDates[idx]
+                    chartPoints.add(
+                        PriceChartPoint(
+                            dateIso = dt.toString(),
+                            shortLabel = dt.format(shortFmt),
+                            dayOffset = offset,
+                            priceEur = retGrossD[idx],
+                            isForecast = false,
+                            isDirectModel = true,
+                            bandHalfWidthEur = 0.0
+                        )
+                    )
                 }
 
-                // Απόφαση βάσει +2d και +3d (οι πιο αξιόπιστοι ορίζοντες από το backtest v5)
+                val hasDirect10d = allHorizonPreds.containsKey(10)
+                val anchorDeltas = TreeMap<Int, Double>().apply { put(0, 0.0) }
+                val anchorMaes = TreeMap<Int, Double>().apply { put(0, 0.0) }
+                allHorizonPreds.forEach { (hDay, pair) ->
+                    anchorDeltas[hDay] = pair.first
+                    anchorMaes[hDay] = pair.second
+                }
+
+                // If loaded model (e.g. v5 fallback) ends at +5d, apply exponentially damped extrapolation for +6..+10
+                val d3 = anchorDeltas[3] ?: 0.0
+                val d5 = anchorDeltas[5] ?: d3
+                val mae5 = anchorMaes[5] ?: 0.0116
+                if (!hasDirect10d) {
+                    val slope35 = (d5 - d3) / 2.0
+                    var runningDelta = d5
+                    for (day in 6..10) {
+                        val dampedStep = slope35 * 0.72.pow(day - 5)
+                        runningDelta = (runningDelta + dampedStep).coerceIn(
+                            -0.035 * sqrt(day.toDouble()),
+                            0.035 * sqrt(day.toDouble())
+                        )
+                        anchorDeltas[day] = runningDelta
+                        anchorMaes[day] = mae5 * sqrt(day.toDouble() / 5.0) * 1.12
+                    }
+                }
+
+                val anchorDate = calDates[rIdx]
+                for (day in 1..10) {
+                    val exactDelta = anchorDeltas[day]
+                    val exactMae = anchorMaes[day]
+                    val interpDelta: Double
+                    val interpMae: Double
+                    if (exactDelta != null && exactMae != null) {
+                        interpDelta = exactDelta
+                        interpMae = exactMae
+                    } else {
+                        val lowEntry = anchorDeltas.floorEntry(day)
+                        val highEntry = anchorDeltas.ceilingEntry(day)
+                        if (lowEntry != null && highEntry != null && highEntry.key > lowEntry.key) {
+                            val frac = (day - lowEntry.key).toDouble() / (highEntry.key - lowEntry.key).toDouble()
+                            interpDelta = lowEntry.value + frac * (highEntry.value - lowEntry.value)
+                            val lowMae = anchorMaes[lowEntry.key] ?: 0.004
+                            val highMae = anchorMaes[highEntry.key] ?: lowMae
+                            interpMae = lowMae + frac * (highMae - lowMae)
+                        } else {
+                            interpDelta = lowEntry?.value ?: highEntry?.value ?: 0.0
+                            interpMae = anchorMaes[lowEntry?.key ?: highEntry?.key ?: 5] ?: mae5
+                        }
+                    }
+                    val fDate = anchorDate.plusDays(day.toLong())
+                    val isDirect = allHorizonPreds.containsKey(day)
+                    chartPoints.add(
+                        PriceChartPoint(
+                            dateIso = fDate.toString(),
+                            shortLabel = fDate.format(shortFmt),
+                            dayOffset = day,
+                            priceEur = (curRetailGross + interpDelta).coerceIn(0.80, 3.50),
+                            isForecast = true,
+                            isDirectModel = isDirect,
+                            bandHalfWidthEur = max(0.002, interpMae * 1.15)
+                        )
+                    )
+                }
+
+                // 3. Dynamic Confidence Score (0..100 -> HIGH / MEDIUM / LOW)
+                val f1 = forecasts.firstOrNull { it.horizonDays == 1 }
                 val f2 = forecasts.firstOrNull { it.horizonDays == 2 }
                 val f3 = forecasts.firstOrNull { it.horizonDays == 3 }
-                val refDelta = when {
-                    f2 != null && f3 != null -> if (abs(f3.deltaEurPerL) > abs(f2.deltaEurPerL)) f3 else f2
-                    else -> f2 ?: f3 ?: forecasts.first()
+                val m2 = bundle.horizons[2]
+                val m3 = bundle.horizons[3]
+
+                val baseBacktestScore = (((m2?.dirAccPct ?: 85.0) + (m3?.dirAccPct ?: 85.0)) / 2.0)
+                    .coerceIn(60.0, 86.0)
+                var confScore = baseBacktestScore
+
+                // Signal-to-noise boost or penalty
+                val snr2 = if (f2 != null) abs(f2.deltaEurPerL) / max(f2.maeEurL, 0.001) else 0.0
+                val snr3 = if (f3 != null) abs(f3.deltaEurPerL) / max(f3.maeEurL, 0.001) else 0.0
+                val maxSnr = max(snr2, snr3)
+                if (maxSnr >= 2.0) confScore += 8.0
+                else if (maxSnr >= 1.3) confScore += 4.0
+                else if (maxSnr < 0.8) confScore -= 8.0
+
+                // Horizon directional agreement
+                val conflict23 = f2 != null && f3 != null &&
+                    ((f2.deltaEurPerL > 0.002 && f3.deltaEurPerL < -0.002) ||
+                        (f2.deltaEurPerL < -0.002 && f3.deltaEurPerL > 0.002))
+                val allAgree123 = f1 != null && f2 != null && f3 != null &&
+                    ((f1.deltaEurPerL > 0 && f2.deltaEurPerL > 0 && f3.deltaEurPerL > 0) ||
+                        (f1.deltaEurPerL < 0 && f2.deltaEurPerL < 0 && f3.deltaEurPerL < 0))
+
+                if (conflict23) {
+                    confScore -= 24.0
+                    diagnostics.add("Διαφωνία +2μ/+3μ")
+                } else if (allAgree123 && maxSnr >= 1.2) {
+                    confScore += 5.0
                 }
 
-                val overall = when {
-                    refDelta.deltaEurPerL <= -0.004 -> ForecastSignal.WAIT
-                    refDelta.deltaEurPerL >= 0.004 -> ForecastSignal.FILL_NOW
-                    else -> ForecastSignal.NEUTRAL
-                }
-                val gainEur = abs(refDelta.deltaForTankEur)
-                val (headline, subline) = when (overall) {
-                    ForecastSignal.WAIT -> "ΠΕΡΙΜΕΝΕ ${refDelta.horizonDays} ΜΕΡΕΣ" to
-                        "Αναμενόμενη πτώση ${String.format("%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format("%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
-                    ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to
-                        "Αναμενόμενη άνοδος +${String.format("%.2f", refDelta.deltaPct)}% — γλιτώνεις ~${String.format("%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
-                    ForecastSignal.NEUTRAL -> "ΣΤΑΘΕΡΕΣ ΤΙΜΕΣ" to
-                        "Μικρή μεταβολή (<0,004 €/L) — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
+                // Freshness lag penalty
+                if (retailLagDays >= 3) confScore -= 18.0
+                else if (retailLagDays == 2) confScore -= 10.0
+
+                // Recent futures rollover penalty
+                if (rolloverRecent) confScore -= 12.0
+
+                // Extreme market shock penalty
+                if (maxExtremeCount >= 3) {
+                    confScore -= 15.0
+                    diagnostics.add("Ακραία μεταβλητότητα ($maxExtremeCount δείκτες)")
                 }
 
-                MarketForecastResult(
-                    refDate = calDates[t].format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
-                    latestRetailAvgEur = curRetail,
-                    latestBrentUsd = tdBrentUsd.last(),
-                    latestRbobUsd = tdRbobUsd.last(),
+                // Model age drift penalty
+                val modelAgeDays = runCatching {
+                    val trainedDate = LocalDate.parse(bundle.trainedUntil.take(10))
+                    ChronoUnit.DAYS.between(trainedDate, endDate).toInt()
+                }.getOrDefault(0)
+                if (modelAgeDays > 45) {
+                    confScore -= 10.0
+                    diagnostics.add("Μοντέλο >45 ημ. (τρέξε Retrain)")
+                }
+
+                val finalConfInt = confScore.toInt().coerceIn(20, 96)
+                val confidenceLevel = when {
+                    finalConfInt >= 75 -> ConfidenceLevel.HIGH
+                    finalConfInt >= 52 -> ConfidenceLevel.MEDIUM
+                    else -> ConfidenceLevel.LOW
+                }
+
+                val decision = buildHeadlineDecision(
+                    horizons = forecasts,
+                    tankLiters = tankLiters,
+                    confidenceLevel = confidenceLevel
+                )
+
+                // 4. Live Scorecard: record today & evaluate past stored forecasts against latest retailRaw
+                ForecastHistoryStore.recordForecast(
+                    context = context,
+                    refDate = retailLastDate,
+                    baseRetailEur = curRetailGross,
+                    pred1d = forecasts.firstOrNull { it.horizonDays == 1 }?.deltaEurPerL,
+                    pred2d = forecasts.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL,
+                    pred3d = forecasts.firstOrNull { it.horizonDays == 3 }?.deltaEurPerL,
+                    pred5d = forecasts.firstOrNull { it.horizonDays == 5 }?.deltaEurPerL
+                )
+                val liveScorecard = ForecastHistoryStore.evaluateAndScore(context, retailRaw)
+
+                val res = MarketForecastResult(
+                    refDate = endDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
+                    latestRetailAvgEur = curRetailGross,
+                    latestBrentUsd = tdBrentUsdRaw.last(),
+                    latestRbobUsd = tdRbobUsdRaw.last(),
                     latestEurUsd = tdFx.last(),
                     tankLiters = tankLiters,
-                    overallSignal = overall,
-                    headline = headline,
-                    subline = subline,
-                    bestActionGainEur = gainEur,
-                    horizons = forecasts
+                    overallSignal = decision.signal,
+                    headline = decision.headline,
+                    subline = decision.subline,
+                    bestActionGainEur = decision.gainEur,
+                    horizons = forecasts,
+                    retailDataDate = retailLastDate.format(DateTimeFormatter.ofPattern("dd/MM")),
+                    retailLagDays = retailLagDays,
+                    modelVersionLabel = bundle.versionLabel,
+                    modelTrainedUntil = bundle.trainedUntil,
+                    confidenceLevel = confidenceLevel,
+                    confidenceScore = finalConfInt,
+                    diagnostics = diagnostics,
+                    rolloverCleanedRecent = rolloverRecent,
+                    wholesaleSourceUsed = wholesaleMention,
+                    netPreTaxRetailEur = curNetPreTax,
+                    liveScorecard = liveScorecard,
+                    refThresholdEurL = decision.refThreshold,
+                    chartPoints = chartPoints,
+                    hasDirect10dModel = hasDirect10d
                 )
+                lastCachedResult = res
+                lastCachedAtMs = System.currentTimeMillis()
+                res
             } catch (e: Exception) {
                 MarketForecastResult(
                     refDate = "—",
@@ -384,7 +892,9 @@ object ForecastEngine {
                     subline = "Έλεγξε τη σύνδεση στο διαδίκτυο και πάτα ανανέωση.",
                     bestActionGainEur = 0.0,
                     horizons = emptyList(),
-                    error = e.message
+                    error = e.message,
+                    confidenceLevel = ConfidenceLevel.LOW,
+                    confidenceScore = 0
                 )
             }
         }

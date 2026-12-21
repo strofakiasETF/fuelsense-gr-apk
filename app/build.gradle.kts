@@ -11,8 +11,8 @@ android {
         applicationId = "gr.fuelsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.3.0"
+        versionCode = 8
+        versionName = "2.5.0"
     }
 
     val releaseStorePath = System.getenv("RELEASE_STORE_FILE").orEmpty()

@@ -75,6 +75,19 @@ enum class ForecastSignal {
     WAIT, FILL_NOW, NEUTRAL
 }
 
+enum class ConfidenceLevel(val label: String) {
+    HIGH("ΥΨΗΛΗ"),
+    MEDIUM("ΜΕΤΡΙΑ"),
+    LOW("ΧΑΜΗΛΗ")
+}
+
+data class LiveScorecard(
+    val evaluatedCount: Int,
+    val directionHits: Int,
+    val hitRatePct: Double,
+    val realizedMaeEurL: Double
+)
+
 data class HorizonForecast(
     val horizonDays: Int,
     val label: String,
@@ -82,7 +95,9 @@ data class HorizonForecast(
     val deltaPct: Double,
     val deltaForTankEur: Double,
     val dirAccPct: Double,
-    val signal: ForecastSignal
+    val signal: ForecastSignal,
+    val maeEurL: Double = 0.004,
+    val thresholdEurL: Double = 0.004
 )
 
 data class MarketForecastResult(
@@ -97,5 +112,29 @@ data class MarketForecastResult(
     val subline: String,
     val bestActionGainEur: Double,
     val horizons: List<HorizonForecast>,
-    val error: String? = null
+    val error: String? = null,
+    val retailDataDate: String = "—",
+    val retailLagDays: Int = 0,
+    val modelVersionLabel: String = "v5",
+    val modelTrainedUntil: String = "—",
+    val confidenceLevel: ConfidenceLevel = ConfidenceLevel.MEDIUM,
+    val confidenceScore: Int = 70,
+    val diagnostics: List<String> = emptyList(),
+    val rolloverCleanedRecent: Boolean = false,
+    val wholesaleSourceUsed: Boolean = false,
+    val netPreTaxRetailEur: Double = 0.0,
+    val liveScorecard: LiveScorecard? = null,
+    val refThresholdEurL: Double = 0.004,
+    val chartPoints: List<PriceChartPoint> = emptyList(),
+    val hasDirect10dModel: Boolean = false
+)
+
+data class PriceChartPoint(
+    val dateIso: String,
+    val shortLabel: String,
+    val dayOffset: Int,
+    val priceEur: Double,
+    val isForecast: Boolean,
+    val isDirectModel: Boolean = true,
+    val bandHalfWidthEur: Double = 0.0
 )

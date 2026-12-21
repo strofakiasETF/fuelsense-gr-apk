@@ -98,21 +98,53 @@ fun FuelSenseApp() {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<LiveStationQuote?>(null) }
 
-    fun refreshAll(currentStations: List<SavedStation> = stations, liters: Double = tankLiters) {
+    var stationPriceJumps by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+
+    fun computeStationJumps(liveQuotes: List<LiveStationQuote>): Map<String, Double> {
+        val map = linkedMapOf<String, Double>()
+        liveQuotes.forEach { q ->
+            ForecastHistoryStore.getRecentStationPriceJump(context, q.station.id, q.priceEur)?.let { jump ->
+                map[q.station.id] = jump
+            }
+        }
+        return map
+    }
+
+    fun refreshStationsOnly(currentStations: List<SavedStation> = stations) {
+        scope.launch {
+            isLoading = true
+            val batch = DualPriceRepository.fetchAllStationsDual(context, currentStations)
+            ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
+            stations = batch.updatedStations
+            quotes = batch.quotes
+            stationPriceJumps = computeStationJumps(batch.quotes)
+            isLoading = false
+        }
+    }
+
+    fun refreshAll(
+        currentStations: List<SavedStation> = stations,
+        liters: Double = tankLiters,
+        forceMarketRefresh: Boolean = false
+    ) {
         scope.launch {
             isLoading = true
             val quotesJob = async { DualPriceRepository.fetchAllStationsDual(context, currentStations) }
-            val forecastJob = async { ForecastEngine.computeMarketForecast(context, liters) }
+            val forecastJob = async {
+                ForecastEngine.computeMarketForecast(context, liters, forceRefresh = forceMarketRefresh)
+            }
             val batch = quotesJob.await()
+            ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
             stations = batch.updatedStations
             quotes = batch.quotes
+            stationPriceJumps = computeStationJumps(batch.quotes)
             forecast = forecastJob.await()
             isLoading = false
         }
     }
 
     LaunchedEffect(Unit) {
-        refreshAll()
+        refreshAll(forceMarketRefresh = false)
     }
 
     Box(
@@ -165,7 +197,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.3", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.5", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -181,7 +213,7 @@ fun FuelSenseApp() {
                             )
                         }
                         IconButton(
-                            onClick = { refreshAll() },
+                            onClick = { refreshAll(forceMarketRefresh = true) },
                             enabled = !isLoading
                         ) {
                             Icon(
@@ -199,7 +231,7 @@ fun FuelSenseApp() {
                         onSelect = { newL ->
                             tankLiters = newL
                             StationStore.saveTankLiters(context, newL)
-                            refreshAll(stations, newL)
+                            forecast = forecast?.let { ForecastEngine.rescaleForTankLiters(it, newL) }
                         }
                     )
                 }
@@ -209,6 +241,12 @@ fun FuelSenseApp() {
                         LoadingGlassCard("Υπολογισμός πρόβλεψης αγοράς & διεθνών τιμών...")
                     } else {
                         forecast?.let { ForecastGlassCard(it) }
+                    }
+                }
+
+                forecast?.takeIf { it.error == null && it.chartPoints.size >= 20 }?.let { fc ->
+                    item {
+                        PriceForecastChartCard(fc)
                     }
                 }
 
@@ -243,7 +281,8 @@ fun FuelSenseApp() {
                         quote = quote,
                         cheapestPrice = cheapestPrice,
                         tankLiters = tankLiters,
-                        forecast2dDelta = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL,
+                        forecast = forecast,
+                        recentPriceJumpEur = stationPriceJumps[quote.station.id],
                         onOpenMaps = { openStationInGoogleMaps(context, quote.station) },
                         onEditManual = { editingStation = quote },
                         onDelete = {
@@ -286,7 +325,7 @@ fun FuelSenseApp() {
                 stations = updated
                 StationStore.saveStations(context, updated)
                 showAddDialog = false
-                refreshAll(updated, tankLiters)
+                refreshStationsOnly(updated)
             }
         )
     }
@@ -303,12 +342,12 @@ fun FuelSenseApp() {
                     System.currentTimeMillis()
                 )
                 editingStation = null
-                refreshAll(stations, tankLiters)
+                refreshStationsOnly(stations)
             },
             onClear = {
                 StationStore.clearManualQuote(context, quote.station.id)
                 editingStation = null
-                refreshAll(stations, tankLiters)
+                refreshStationsOnly(stations)
             }
         )
     }
@@ -350,6 +389,11 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
         ForecastSignal.FILL_NOW -> AccentAmber
         ForecastSignal.NEUTRAL -> AccentBlue
     }
+    val confColor = when (f.confidenceLevel) {
+        ConfidenceLevel.HIGH -> AccentGreen
+        ConfidenceLevel.MEDIUM -> AccentAmber
+        ConfidenceLevel.LOW -> AccentRed
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -376,11 +420,21 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                         fontSize = 14.sp
                     )
                 }
-                Text(
-                    text = "Δεδομένα: ${f.refDate}",
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
+                if (f.error == null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(confColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "${f.confidenceLevel.label} ${f.confidenceScore}%",
+                            color = confColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
 
             Text(
@@ -390,12 +444,20 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                 fontWeight = FontWeight.Medium
             )
 
+            if (f.diagnostics.isNotEmpty()) {
+                Text(
+                    text = f.diagnostics.joinToString(" · "),
+                    color = if (f.confidenceLevel == ConfidenceLevel.LOW) AccentAmber else TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
             if (f.horizons.isNotEmpty()) {
                 HorizontalDivider(color = GlassBorder)
                 f.horizons.forEach { h ->
                     val dColor = when {
-                        h.deltaEurPerL <= -0.004 -> AccentGreen
-                        h.deltaEurPerL >= 0.004 -> AccentRed
+                        h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
+                        h.deltaEurPerL >= h.thresholdEurL -> AccentRed
                         else -> TextSecondary
                     }
                     Row(
@@ -419,7 +481,7 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                             modifier = Modifier.weight(1.0f)
                         )
                         Text(
-                            text = "${h.dirAccPct.toInt()}% βεβ.",
+                            text = "${h.dirAccPct.toInt()}% bt",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -428,14 +490,28 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
             }
 
             if (f.latestBrentUsd > 0) {
+                HorizontalDivider(color = GlassBorder)
                 Text(
                     text = String.format(
                         Locale.US,
-                        "Brent: $%.2f · RBOB: $%.2f · EUR/USD: %.4f · Μ.Ο. Ελλάδας: %.3f €/L",
-                        f.latestBrentUsd, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur
+                        "Brent: $%.2f · RBOB: $%.2f · EUR/USD: %.4f · Μ.Ο.: %.3f€ (Προ φόρων: %.3f€)",
+                        f.latestBrentUsd, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur, f.netPreTaxRetailEur
                     ),
                     color = TextSecondary,
                     fontSize = 11.sp
+                )
+                val scorecardText = f.liveScorecard?.let { sc ->
+                    String.format(
+                        Locale.US,
+                        "Live έλεγχος (%d προβλ.): %.0f%% φορά · MAE ±%.3f€/L",
+                        sc.evaluatedCount, sc.hitRatePct, sc.realizedMaeEurL
+                    )
+                } ?: "Live έλεγχος: καταγραφή σε εξέλιξη (πρώτη μέτρηση σε 2-3 μέρες)"
+
+                Text(
+                    text = "$scorecardText · Μοντέλο ${f.modelVersionLabel} (${f.refDate})",
+                    color = TextSecondary.copy(alpha = 0.85f),
+                    fontSize = 10.sp
                 )
             }
         }
@@ -478,7 +554,8 @@ private fun StationGlassCard(
     quote: LiveStationQuote,
     cheapestPrice: Double?,
     tankLiters: Double,
-    forecast2dDelta: Double?,
+    forecast: MarketForecastResult?,
+    recentPriceJumpEur: Double?,
     onOpenMaps: () -> Unit,
     onEditManual: () -> Unit,
     onDelete: () -> Unit
@@ -633,15 +710,44 @@ private fun StationGlassCard(
                     fontWeight = if (isCheapest) FontWeight.Medium else FontWeight.Normal
                 )
 
-                // Η ένδειξη «Ευκαιρία» εμφανίζεται μόνο αν το πρατήριο είναι το φθηνότερο ή έως +0,015 €/L από το φθηνότερο
+                // Έξυπνες ενδείξεις ανά πρατήριο (συνδυασμός παλαιότητας τιμής, πρόσφατης αλλαγής & πρόβλεψης αγοράς)
                 val isCompetitive = cheapestPrice == null || diffFromCheapestPerL <= 0.015
-                if (isCompetitive && (quote.ageHours ?: 0.0) >= 24.0 && (forecast2dDelta ?: 0.0) >= 0.004) {
-                    Text(
-                        text = "Ευκαιρία: παλιά τιμή (>24ώ) ενώ η αγορά ανεβαίνει — πρόλαβέ την σήμερα.",
-                        color = AccentAmber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                val f2Delta = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL ?: 0.0
+                val f2Thresh = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.thresholdEurL ?: 0.004
+                val risingMarket = f2Delta >= f2Thresh || forecast?.overallSignal == ForecastSignal.FILL_NOW
+                val fallingMarket = (f2Delta <= -f2Thresh || forecast?.overallSignal == ForecastSignal.WAIT) &&
+                    forecast?.confidenceLevel != ConfidenceLevel.LOW
+                val ageH = quote.ageHours
+
+                when {
+                    isCompetitive && risingMarket && (ageH ?: 0.0) >= 24.0 -> {
+                        Text(
+                            text = "Ευκαιρία: παλιά τιμή (>24ώ) ενώ η αγορά ανεβαίνει — πρόλαβέ την σήμερα.",
+                            color = AccentAmber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    risingMarket && (ageH ?: 99.0) < 12.0 && (recentPriceJumpEur ?: 0.0) >= 0.008 -> {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Προσοχή: ανέβασε ήδη +%.3f€/L πρόσφατα (πιθανόν προεξόφλησε την άνοδο).",
+                                recentPriceJumpEur!!
+                            ),
+                            color = AccentBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    isCompetitive && fallingMarket -> {
+                        Text(
+                            text = "Πρόβλεψη πτώσης αγοράς — αν δεν βιάζεσαι, συμφέρει αναμονή.",
+                            color = AccentGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             } else if (quote.error != null) {
                 Text(text = quote.error, color = AccentRed, fontSize = 11.sp)
