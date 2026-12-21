@@ -118,8 +118,39 @@ object GeoMatchUtils {
         }
     }
 
+    private val ADDRESS_STOPWORDS = setOf(
+        "ΛΕΩΦ", "ΛΕΩΦΟΡΟΣ", "ΛΕΩΦΟΡΟΥ", "ΟΔΟΣ", "ΟΔΟΥ", "ΠΛΑΤΕΙΑ",
+        "ΑΘΗΝΑ", "ΑΘΗΝΩΝ", "ΑΤΤΙΚΗ", "ΑΤΤΙΚΗΣ", "ΔΗΜΟΣ", "ΔΗΜΟΥ",
+        "ΚΑΙ", "ΤΗΣ", "ΤΟΥ", "ΤΩΝ", "ΣΤΗ", "ΣΤΟΝ", "ΝΕΑ", "ΝΕΑΣ",
+        "ΠΑΛΑΙΑ", "ΕΘΝΙΚΗ", "ΕΘΝΙΚΗΣ", "ΠΕΡΙΦΕΡΕΙΑΚΗ", "ΠΡΑΤΗΡΙΟ",
+        "ΑΡ", "ΤΚ", "ΧΛΜ", "ΘΕΣΗ", "ΠΕΡΙΟΧΗ", "ΚΟΜΒΟΣ", "ΓΕΦΥΡΑ"
+    )
+
     fun extractStreetNumbers(address: String): Set<String> {
         return Regex("""\b\d{1,4}\b""").findAll(address).map { it.value }.toSet()
+    }
+
+    fun extractStreetWords(address: String): Set<String> {
+        val clean = stripAccentsUpper(address)
+        return Regex("""[A-ZΑ-Ω]{4,}""")
+            .findAll(clean)
+            .map { it.value }
+            .filterNot { it in ADDRESS_STOPWORDS }
+            .toSet()
+    }
+
+    fun hasStreetWordMatch(addrA: String, addrB: String): Boolean {
+        val wa = extractStreetWords(addrA)
+        val wb = extractStreetWords(addrB)
+        if (wa.isEmpty() || wb.isEmpty()) return false
+        for (a in wa) {
+            for (b in wb) {
+                if (a == b) return true
+                val stemLen = minOf(a.length, b.length)
+                if (stemLen >= 5 && a.substring(0, 5) == b.substring(0, 5)) return true
+            }
+        }
+        return false
     }
 
     fun matchConfidenceScore(
@@ -133,24 +164,27 @@ object GeoMatchUtils {
         candAddress: String
     ): Double? {
         val distM = haversineMeters(targetLat, targetLon, candLat, candLon)
-        if (distM > 380.0) return null
+        if (distM > 900.0) return null
 
         val brandMatch = brandsCompatible(targetBrand, candBrand)
         val tNums = extractStreetNumbers(targetAddress)
         val cNums = extractStreetNumbers(candAddress)
         val numMatch = tNums.isNotEmpty() && cNums.isNotEmpty() && tNums.intersect(cNums).isNotEmpty()
+        val streetMatch = hasStreetWordMatch(targetAddress, candAddress)
 
         val accepted = when {
-            distM <= 100.0 -> true
-            distM <= 250.0 && (brandMatch || numMatch) -> true
-            distM <= 380.0 && brandMatch && numMatch -> true
+            distM <= 120.0 -> true
+            distM <= 320.0 && (brandMatch || numMatch || streetMatch) -> true
+            distM <= 650.0 && brandMatch && (numMatch || streetMatch) -> true
+            distM <= 900.0 && brandMatch && numMatch && streetMatch -> true
             else -> false
         }
         if (!accepted) return null
 
         var score = distM
-        if (brandMatch) score -= 120.0
-        if (numMatch) score -= 90.0
+        if (brandMatch) score -= 150.0
+        if (numMatch) score -= 100.0
+        if (streetMatch) score -= 110.0
         return score
     }
 

@@ -261,11 +261,15 @@ object FuelGrClient {
         return null
     }
 
-    suspend fun searchNearbyRaw(lat: Double, lon: Double): List<DeixtoNearbyStation> =
+    suspend fun searchNearbyRaw(
+        lat: Double,
+        lon: Double,
+        radiusKm: Int = 15
+    ): List<DeixtoNearbyStation> =
         withContext(Dispatchers.IO) {
             val url = "https://deixto.gr/fuel/get_data_v4.php?" +
                 "dev=${URLEncoder.encode(API_DEV, "UTF-8")}" +
-                "&lat=$lat&long=$lon&f=1&b=0&d=30&p=0" +
+                "&lat=$lat&long=$lon&f=1&b=0&d=$radiusKm&p=0" +
                 "&dSig=${URLEncoder.encode(API_SIG, "UTF-8")}" +
                 "&iLoc=unknown" +
                 "&apkSig=${URLEncoder.encode(API_APKSIG, "UTF-8")}"
@@ -279,20 +283,25 @@ object FuelGrClient {
         brand: String,
         address: String
     ): DeixtoNearbyStation? {
-        val candidates = try {
-            searchNearbyRaw(lat, lon)
-        } catch (_: Exception) {
-            return null
-        }
-        return candidates
-            .mapNotNull { c ->
-                val score = GeoMatchUtils.matchConfidenceScore(
-                    lat, lon, brand, address, c.lat, c.lon, c.brand, c.address
-                )
-                if (score != null) c to score else null
+        // Try tight 3km radius first so dense urban caps (e.g. Athens) never drop the target station
+        for (radius in listOf(3, 12)) {
+            val candidates = try {
+                searchNearbyRaw(lat, lon, radiusKm = radius)
+            } catch (_: Exception) {
+                emptyList()
             }
-            .minByOrNull { it.second }
-            ?.first
+            val matched = candidates
+                .mapNotNull { c ->
+                    val score = GeoMatchUtils.matchConfidenceScore(
+                        lat, lon, brand, address, c.lat, c.lon, c.brand, c.address
+                    )
+                    if (score != null) c to score else null
+                }
+                .minByOrNull { it.second }
+                ?.first
+            if (matched != null) return matched
+        }
+        return null
     }
 
     private fun parseNearbyStationsXml(xml: String): List<DeixtoNearbyStation> {

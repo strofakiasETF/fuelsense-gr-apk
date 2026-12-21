@@ -201,11 +201,18 @@ object FuelmapClient {
         forceRefresh: Boolean = false
     ): FuelmapTileStation? {
         val tc = GeoMatchUtils.latLonToTile(lat, lon, TILE_ZOOM)
-        val tilesToTry = linkedSetOf(tc.x to tc.y)
-        if (tc.fracX < 0.16) tilesToTry.add((tc.x - 1) to tc.y)
-        if (tc.fracX > 0.84) tilesToTry.add((tc.x + 1) to tc.y)
-        if (tc.fracY < 0.16) tilesToTry.add(tc.x to (tc.y - 1))
-        if (tc.fracY > 0.84) tilesToTry.add(tc.x to (tc.y + 1))
+        val dxList = mutableListOf(0)
+        val dyList = mutableListOf(0)
+        if (tc.fracX < 0.25) dxList.add(-1)
+        if (tc.fracX > 0.75) dxList.add(1)
+        if (tc.fracY < 0.25) dyList.add(-1)
+        if (tc.fracY > 0.75) dyList.add(1)
+        val tilesToTry = linkedSetOf<Pair<Int, Int>>()
+        for (dx in dxList) {
+            for (dy in dyList) {
+                tilesToTry.add((tc.x + dx) to (tc.y + dy))
+            }
+        }
 
         val maxTile = (1 shl TILE_ZOOM) - 1
         val pool = mutableListOf<FuelmapTileStation>()

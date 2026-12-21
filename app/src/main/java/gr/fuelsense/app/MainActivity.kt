@@ -232,7 +232,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.6.1", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.6.2", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -497,23 +497,30 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(h.label, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1.1f))
+                        Text(
+                            text = h.label,
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1.25f)
+                        )
                         Text(
                             text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
                             color = dColor,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(0.75f)
+                            modifier = Modifier.weight(0.70f)
                         )
                         Text(
                             text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
                             color = dColor,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1.0f)
+                            modifier = Modifier.weight(1.05f)
                         )
                         Text(
                             text = "${h.dirAccPct.toInt()}% bt",
@@ -755,12 +762,10 @@ private fun StationGlassCard(
                     )
                 }
 
-                // Έξυπνες ενδείξεις ανά πρατήριο (συνδυασμός παλαιότητας τιμής, πρόσφατης αλλαγής & πρόβλεψης αγοράς)
+                // Έξυπνες ενδείξεις ανά πρατήριο (ευθυγραμμισμένες με το συνολικό σήμα αγοράς)
                 val isCompetitive = cheapestPrice == null || diffFromCheapestPerL <= 0.015
-                val f2Delta = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL ?: 0.0
-                val f2Thresh = forecast?.horizons?.firstOrNull { it.horizonDays == 2 }?.thresholdEurL ?: 0.004
-                val risingMarket = f2Delta >= f2Thresh || forecast?.overallSignal == ForecastSignal.FILL_NOW
-                val fallingMarket = (f2Delta <= -f2Thresh || forecast?.overallSignal == ForecastSignal.WAIT) &&
+                val risingMarket = forecast?.overallSignal == ForecastSignal.FILL_NOW
+                val fallingMarket = forecast?.overallSignal == ForecastSignal.WAIT &&
                     forecast?.confidenceLevel != ConfidenceLevel.LOW
                 val ageH = quote.ageHours
 
