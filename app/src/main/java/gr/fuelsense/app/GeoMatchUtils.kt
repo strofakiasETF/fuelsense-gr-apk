@@ -123,11 +123,16 @@ object GeoMatchUtils {
         "ΑΘΗΝΑ", "ΑΘΗΝΩΝ", "ΑΤΤΙΚΗ", "ΑΤΤΙΚΗΣ", "ΔΗΜΟΣ", "ΔΗΜΟΥ",
         "ΚΑΙ", "ΤΗΣ", "ΤΟΥ", "ΤΩΝ", "ΣΤΗ", "ΣΤΟΝ", "ΝΕΑ", "ΝΕΑΣ",
         "ΠΑΛΑΙΑ", "ΕΘΝΙΚΗ", "ΕΘΝΙΚΗΣ", "ΠΕΡΙΦΕΡΕΙΑΚΗ", "ΠΡΑΤΗΡΙΟ",
-        "ΑΡ", "ΤΚ", "ΧΛΜ", "ΘΕΣΗ", "ΠΕΡΙΟΧΗ", "ΚΟΜΒΟΣ", "ΓΕΦΥΡΑ"
+        "ΑΡ", "ΤΚ", "ΧΛΜ", "ΘΕΣΗ", "ΠΕΡΙΟΧΗ", "ΚΟΜΒΟΣ", "ΓΕΦΥΡΑ",
+        "ΕΝΑΝΤΙ", "ΕΙΣΟΔΟΥ", "ΕΙΣΟΔΟΣ", "ΠΡΟΣ", "ΑΠΟ"
     )
 
     fun extractStreetNumbers(address: String): Set<String> {
         return Regex("""\b\d{1,4}\b""").findAll(address).map { it.value }.toSet()
+    }
+
+    fun normalizeAddressCompact(address: String): String {
+        return stripAccentsUpper(address).replace(Regex("""[^A-ZΑ-Ω0-9]"""), "")
     }
 
     fun extractStreetWords(address: String): Set<String> {
@@ -139,18 +144,18 @@ object GeoMatchUtils {
             .toSet()
     }
 
-    fun hasStreetWordMatch(addrA: String, addrB: String): Boolean {
+    fun countSharedStreetWords(addrA: String, addrB: String): Int {
         val wa = extractStreetWords(addrA)
         val wb = extractStreetWords(addrB)
-        if (wa.isEmpty() || wb.isEmpty()) return false
+        if (wa.isEmpty() || wb.isEmpty()) return 0
+        var count = 0
         for (a in wa) {
-            for (b in wb) {
-                if (a == b) return true
-                val stemLen = minOf(a.length, b.length)
-                if (stemLen >= 5 && a.substring(0, 5) == b.substring(0, 5)) return true
+            val matched = wb.any { b ->
+                a == b || (minOf(a.length, b.length) >= 5 && a.substring(0, 5) == b.substring(0, 5))
             }
+            if (matched) count++
         }
-        return false
+        return count
     }
 
     fun matchConfidenceScore(
@@ -164,27 +169,60 @@ object GeoMatchUtils {
         candAddress: String
     ): Double? {
         val distM = haversineMeters(targetLat, targetLon, candLat, candLon)
-        if (distM > 900.0) return null
+        // Proven real-world GPS offset between deixto.gr and fuelmap.gr can reach 1.8 - 3.5 km
+        if (distM > 4500.0) return null
 
         val brandMatch = brandsCompatible(targetBrand, candBrand)
+        val tNormBrand = normalizeBrand(targetBrand)
+        val cNormBrand = normalizeBrand(candBrand)
+        val brandsExplicitlyConflict = !brandMatch &&
+            tNormBrand.isNotBlank() && cNormBrand.isNotBlank() &&
+            tNormBrand != "INDEPENDENT" && cNormBrand != "INDEPENDENT"
+
+        val tCompact = normalizeAddressCompact(targetAddress)
+        val cCompact = normalizeAddressCompact(candAddress)
+        val exactAddrMatch = tCompact.length >= 8 && cCompact.length >= 8 &&
+            (tCompact == cCompact || tCompact.contains(cCompact) || cCompact.contains(tCompact))
+
         val tNums = extractStreetNumbers(targetAddress)
         val cNums = extractStreetNumbers(candAddress)
         val numMatch = tNums.isNotEmpty() && cNums.isNotEmpty() && tNums.intersect(cNums).isNotEmpty()
-        val streetMatch = hasStreetWordMatch(targetAddress, candAddress)
+        val numbersExplicitlyConflict = tNums.isNotEmpty() && cNums.isNotEmpty() && !numMatch
+
+        val sharedWords = countSharedStreetWords(targetAddress, candAddress)
+        val streetMatch = sharedWords >= 1
+
+        // Never match two different known brands unless they are literally on top of each other with same address
+        if (brandsExplicitlyConflict && !(distM <= 80.0 && (exactAddrMatch || (numMatch && streetMatch)))) {
+            return null
+        }
+
+        // Never match two stations with conflicting street numbers (e.g. "125" vs "250") unless exact same pin
+        if (numbersExplicitlyConflict && distM > 80.0) {
+            return null
+        }
 
         val accepted = when {
-            distM <= 120.0 -> true
-            distM <= 320.0 && (brandMatch || numMatch || streetMatch) -> true
-            distM <= 650.0 && brandMatch && (numMatch || streetMatch) -> true
-            distM <= 900.0 && brandMatch && numMatch && streetMatch -> true
+            // Exact same address + same brand -> accept even with 2-4.5 km geocoder drift
+            brandMatch && exactAddrMatch && distM <= 4500.0 -> true
+            // Same brand + same street number + same street word -> accept up to 4.5 km
+            brandMatch && numMatch && streetMatch && distM <= 4500.0 -> true
+            // Same brand + 2+ shared address stems (stations without street numbers) -> accept up to 3.5 km
+            brandMatch && sharedWords >= 2 && distM <= 3500.0 -> true
+            // Same brand + 1 shared street word (no conflicting number) -> accept up to 1.8 km
+            brandMatch && streetMatch && !numbersExplicitlyConflict && distM <= 1800.0 -> true
+            // Very close pin + compatible brand or matching address
+            distM <= 120.0 && (brandMatch || numMatch || streetMatch) -> true
+            distM <= 350.0 && brandMatch && !numbersExplicitlyConflict -> true
             else -> false
         }
         if (!accepted) return null
 
         var score = distM
-        if (brandMatch) score -= 150.0
-        if (numMatch) score -= 100.0
-        if (streetMatch) score -= 110.0
+        if (exactAddrMatch) score -= 5000.0
+        if (brandMatch) score -= 500.0
+        if (numMatch) score -= 1200.0
+        score -= (sharedWords.coerceAtMost(4) * 700.0)
         return score
     }
 

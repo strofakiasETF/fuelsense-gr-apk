@@ -201,31 +201,34 @@ object FuelmapClient {
         forceRefresh: Boolean = false
     ): FuelmapTileStation? {
         val tc = GeoMatchUtils.latLonToTile(lat, lon, TILE_ZOOM)
-        val dxList = mutableListOf(0)
-        val dyList = mutableListOf(0)
-        if (tc.fracX < 0.25) dxList.add(-1)
-        if (tc.fracX > 0.75) dxList.add(1)
-        if (tc.fracY < 0.25) dyList.add(-1)
-        if (tc.fracY > 0.75) dyList.add(1)
-        val tilesToTry = linkedSetOf<Pair<Int, Int>>()
-        for (dx in dxList) {
-            for (dy in dyList) {
-                tilesToTry.add((tc.x + dx) to (tc.y + dy))
+        val maxTile = (1 shl TILE_ZOOM) - 1
+
+        // Pass 1: center tile + adjacent border tiles
+        val dx1 = mutableListOf(0)
+        val dy1 = mutableListOf(0)
+        if (tc.fracX < 0.30) dx1.add(-1)
+        if (tc.fracX > 0.70) dx1.add(1)
+        if (tc.fracY < 0.30) dy1.add(-1)
+        if (tc.fracY > 0.70) dy1.add(1)
+        val pass1Tiles = linkedSetOf<Pair<Int, Int>>()
+        for (dx in dx1) {
+            for (dy in dy1) {
+                val tx = tc.x + dx
+                val ty = tc.y + dy
+                if (tx in 0..maxTile && ty in 0..maxTile) pass1Tiles.add(tx to ty)
             }
         }
 
-        val maxTile = (1 shl TILE_ZOOM) - 1
         val pool = mutableListOf<FuelmapTileStation>()
-        for ((tx, ty) in tilesToTry) {
-            if (tx !in 0..maxTile || ty !in 0..maxTile) continue
+        for ((tx, ty) in pass1Tiles) {
             try {
                 pool.addAll(fetchTile(version, tx, ty, forceRefresh = forceRefresh))
             } catch (_: Exception) {
-                // Continue with neighboring tiles
+                // Continue with remaining tiles
             }
         }
 
-        return pool
+        fun bestInPool(): FuelmapTileStation? = pool
             .distinctBy { it.id }
             .mapNotNull { c ->
                 val score = GeoMatchUtils.matchConfidenceScore(
@@ -235,6 +238,24 @@ object FuelmapClient {
             }
             .minByOrNull { it.second }
             ?.first
+
+        bestInPool()?.let { return it }
+
+        // Pass 2: expand to full 3x3 tile ring (handles 2-4 km GPS offset across tile boundaries)
+        for (dx in -1..1) {
+            for (dy in -1..1) {
+                val pair = (tc.x + dx) to (tc.y + dy)
+                if (pair in pass1Tiles) continue
+                if (pair.first !in 0..maxTile || pair.second !in 0..maxTile) continue
+                try {
+                    pool.addAll(fetchTile(version, pair.first, pair.second, forceRefresh = forceRefresh))
+                } catch (_: Exception) {
+                    // Continue
+                }
+            }
+        }
+
+        return bestInPool()
     }
 
     private suspend fun fetchStationDetailById(version: String, fmId: String): Pair<Int, String> {

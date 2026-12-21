@@ -284,7 +284,7 @@ object FuelGrClient {
         address: String
     ): DeixtoNearbyStation? {
         // Try tight 3km radius first so dense urban caps (e.g. Athens) never drop the target station
-        for (radius in listOf(3, 12)) {
+        for (radius in listOf(4, 10, 25)) {
             val candidates = try {
                 searchNearbyRaw(lat, lon, radiusKm = radius)
             } catch (_: Exception) {
