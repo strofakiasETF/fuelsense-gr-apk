@@ -247,21 +247,28 @@ object DualPriceRepository {
 
     suspend fun searchNearbyMerged(lat: Double, lon: Double): List<NearbyStationCandidate> =
         withContext(Dispatchers.IO) {
-            val dDef = async {
+            val dNearDef = async {
                 try {
-                    FuelGrClient.searchNearbyRaw(lat, lon)
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 5)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val dWideDef = async {
+                try {
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 25)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
             val fDef = async {
                 try {
-                    FuelmapClient.searchNearbyRaw(lat, lon, maxDistanceKm = 12.0)
+                    FuelmapClient.searchNearbyRaw(lat, lon, maxDistanceKm = 25.0)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
-            val dList = dDef.await()
+            val dList = (dNearDef.await() + dWideDef.await()).distinctBy { it.id }
             val fList = fDef.await()
 
             val merged = mutableListOf<NearbyStationCandidate>()
@@ -322,6 +329,6 @@ object DualPriceRepository {
             merged.sortedWith(
                 compareBy<NearbyStationCandidate> { it.distanceKm ?: 999.0 }
                     .thenBy { it.previewPrice95 ?: 99.0 }
-            ).take(60)
+            ).take(200)
         }
 }

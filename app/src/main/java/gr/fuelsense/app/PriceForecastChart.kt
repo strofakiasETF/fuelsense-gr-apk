@@ -71,6 +71,14 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
     val todayIdx = points.indexOfFirst { it.dayOffset == 0 }.takeIf { it >= 0 } ?: (points.size - 1)
     val todayPoint = points[todayIdx]
     val lastPoint = points.last()
+    val isRetailToday = f.retailLagDays <= 0
+    val anchorShortTitle = if (isRetailToday) "ΣΗΜΕΡΑ" else "ΤΕΛ. Μ.Ο."
+    val anchorDividerLabel = if (isRetailToday) "ΣΗΜΕΡΑ" else "Μ.Ο. ${todayPoint.shortLabel}"
+    val anchorDetailTitle = if (isRetailToday) {
+        "ΣΗΜΕΡΑ (Μ.Ο. ΕΛΛΑΔΑΣ)"
+    } else {
+        "ΤΕΛ. Μ.Ο. ΕΛΛΑΔΑΣ (-${f.retailLagDays}μ)"
+    }
 
     val historyPoints = points.filter { !it.isForecast }
     val histMin = historyPoints.minOfOrNull { it.priceEur } ?: todayPoint.priceEur
@@ -169,7 +177,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         else -> ChartTextSecondary
                     }
                     val kindLabel = when {
-                        activePoint.dayOffset == 0 -> "ΣΗΜΕΡΑ (Μ.Ο. ΕΛΛΑΔΑΣ)"
+                        activePoint.dayOffset == 0 -> anchorDetailTitle
                         !activePoint.isForecast -> "ΙΣΤΟΡΙΚΟ (${activePoint.dayOffset}μ)"
                         activePoint.isDirectModel -> "ΠΡΟΒΛΕΨΗ (+${activePoint.dayOffset}μ · ΜΟΝΤΕΛΟ)"
                         else -> "ΠΡΟΒΛΕΨΗ (+${activePoint.dayOffset}μ · ΕΚΤΙΜΗΣΗ)"
@@ -224,7 +232,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                             valueColor = ChartGreen
                         )
                         StatMiniColumn(
-                            label = "ΣΗΜΕΡΑ",
+                            label = anchorShortTitle,
                             value = String.format(Locale.US, "%.3f€", todayPoint.priceEur),
                             valueColor = ChartTextPrimary
                         )
@@ -389,7 +397,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                 )
                 drawContext.canvas.nativeCanvas.drawText(
-                    "ΣΗΜΕΡΑ",
+                    anchorDividerLabel,
                     todayX,
                     plotTop - 5.dp.toPx(),
                     todayTagPaint

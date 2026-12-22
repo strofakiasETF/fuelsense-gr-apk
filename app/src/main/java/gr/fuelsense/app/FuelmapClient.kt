@@ -476,20 +476,23 @@ object FuelmapClient {
         )
     }
 
-    suspend fun searchNearbyRaw(lat: Double, lon: Double, maxDistanceKm: Double = 8.0): List<FuelmapTileStation> =
+    suspend fun searchNearbyRaw(lat: Double, lon: Double, maxDistanceKm: Double = 25.0): List<FuelmapTileStation> =
         withContext(Dispatchers.IO) {
             val version = getMetaVersion()
             val tc = GeoMatchUtils.latLonToTile(lat, lon, TILE_ZOOM)
-            val tiles = linkedSetOf(tc.x to tc.y)
-            if (tc.fracX < 0.30) tiles.add((tc.x - 1) to tc.y)
-            if (tc.fracX > 0.70) tiles.add((tc.x + 1) to tc.y)
-            if (tc.fracY < 0.30) tiles.add(tc.x to (tc.y - 1))
-            if (tc.fracY > 0.70) tiles.add(tc.x to (tc.y + 1))
-
             val maxTile = (1 shl TILE_ZOOM) - 1
+            val tiles = linkedSetOf<Pair<Int, Int>>()
+            val tileSpan = if (maxDistanceKm > 14.0) 1 else 1
+            for (dx in -tileSpan..tileSpan) {
+                for (dy in -tileSpan..tileSpan) {
+                    val tx = tc.x + dx
+                    val ty = tc.y + dy
+                    if (tx in 0..maxTile && ty in 0..maxTile) tiles.add(tx to ty)
+                }
+            }
+
             val all = mutableListOf<FuelmapTileStation>()
-            for ((tx, ty) in tiles.take(4)) {
-                if (tx !in 0..maxTile || ty !in 0..maxTile) continue
+            for ((tx, ty) in tiles) {
                 try {
                     all.addAll(fetchTile(version, tx, ty))
                 } catch (_: Exception) {
