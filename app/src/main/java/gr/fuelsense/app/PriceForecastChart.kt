@@ -347,11 +347,11 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     rawMin = min(rawMin, p.priceEur - p.bandHalfWidthEur)
                     rawMax = max(rawMax, p.priceEur + p.bandHalfWidthEur)
                 }
-                val dataSpan = max(0.016, rawMax - rawMin)
-                val paddedMin = rawMin - dataSpan * 0.14
-                val paddedMax = rawMax + dataSpan * 0.16
+                val dataSpan = max(0.010, rawMax - rawMin)
+                val paddedMin = rawMin - dataSpan * 0.10
+                val paddedMax = rawMax + dataSpan * 0.12
                 val paddedSpan = paddedMax - paddedMin
-                val minRealisticSpan = 0.090
+                val minRealisticSpan = 0.045
                 val yMid = (paddedMin + paddedMax) / 2.0
                 val ySpan = max(minRealisticSpan, paddedSpan)
                 val yMin = if (paddedSpan < minRealisticSpan) yMid - ySpan * 0.48 else paddedMin

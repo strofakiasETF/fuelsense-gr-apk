@@ -307,7 +307,7 @@ fun FuelSenseApp(
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.11.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.12.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -386,14 +386,10 @@ fun FuelSenseApp(
                         )
                     } else {
                         forecast?.let { fc ->
-                            if (isSimpleMode) {
-                                SimpleForecastGlassCard(
-                                    f = fc,
-                                    onOpenSettings = { showSettingsDialog = true }
-                                )
-                            } else {
-                                ForecastGlassCard(fc)
-                            }
+                            ForecastGlassCard(
+                                f = fc,
+                                isSimpleMode = isSimpleMode
+                            )
                         }
                     }
                 }
@@ -558,7 +554,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.11.0",
+            versionLabel = "v2.12.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -608,7 +604,7 @@ private fun FillAmountBar(
 ) {
     val theme = LocalFuelSenseTheme.current
     val literOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0)
-    val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0)
+    val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 120.0)
     val chipCorner = if (theme.isBentoLayout) 11.dp else 9.dp
     val isLitersMode = selection.mode == FillInputMode.LITERS
     val isEurosMode = selection.mode == FillInputMode.EUROS
@@ -661,7 +657,7 @@ private fun FillAmountBar(
             }
         }
 
-        // Row 2: Fill budget in Euros (20-100€ in 1 row)
+        // Row 2: Fill budget in Euros (20-120€ in 1 row)
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€):" else "ή Ποσό γεμίσματος (€):",
@@ -671,7 +667,7 @@ private fun FillAmountBar(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 euroOptions.forEach { euros ->
@@ -682,7 +678,7 @@ private fun FillAmountBar(
                         color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
                         border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
                         modifier = Modifier
-                            .weight(if (isThreeDigit) 1.24f else 1f)
+                            .weight(if (isThreeDigit) 1.26f else 1f)
                             .clip(RoundedCornerShape(chipCorner))
                             .clickable {
                                 onSelect(selection.copy(mode = FillInputMode.EUROS, euros = euros))
@@ -695,7 +691,7 @@ private fun FillAmountBar(
                             Text(
                                 text = "${euros.toInt()}€",
                                 color = if (active) AccentBlue else TextSecondary,
-                                fontSize = if (isThreeDigit) 9.5.sp else 10.sp,
+                                fontSize = if (isThreeDigit) 8.5.sp else 9.5.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false
@@ -709,222 +705,10 @@ private fun FillAmountBar(
 }
 
 @Composable
-private fun SimpleForecastGlassCard(
+private fun ForecastGlassCard(
     f: MarketForecastResult,
-    onOpenSettings: () -> Unit
+    isSimpleMode: Boolean = false
 ) {
-    val theme = LocalFuelSenseTheme.current
-    val badgeColor = when (f.overallSignal) {
-        ForecastSignal.WAIT -> AccentGreen
-        ForecastSignal.FILL_NOW -> AccentRed
-        ForecastSignal.NEUTRAL -> AccentBlue
-    }
-
-    val isEurosMode = f.fillMode == FillInputMode.EUROS
-    val simpleAdviceText = when {
-        f.error != null -> f.subline
-        f.overallSignal == ForecastSignal.WAIT -> if (isEurosMode) {
-            String.format(
-                Locale.US,
-                "Οι τιμές αναμένεται να πέσουν — με %d€ θα πάρεις ~+%.2fL παραπάνω (~%.2f€).",
-                f.fillBudgetEur.toInt(),
-                f.bestActionGainLiters,
-                f.bestActionGainEur
-            )
-        } else {
-            String.format(
-                Locale.US,
-                "Οι τιμές αναμένεται να πέσουν — μπορείς να κερδίσεις ~%.2f€ στα %dL.",
-                f.bestActionGainEur,
-                f.tankLiters.toInt()
-            )
-        }
-        f.overallSignal == ForecastSignal.FILL_NOW -> if (isEurosMode) {
-            String.format(
-                Locale.US,
-                "Οι τιμές αναμένεται να ανέβουν — συμφέρει να γεμίσεις σήμερα (γλιτώνεις ~%.2fL / ~%.2f€ στα %d€).",
-                f.bestActionGainLiters,
-                f.bestActionGainEur,
-                f.fillBudgetEur.toInt()
-            )
-        } else {
-            String.format(
-                Locale.US,
-                "Οι τιμές αναμένεται να ανέβουν — συμφέρει να γεμίσεις σήμερα (~%.2f€ όφελος στα %dL).",
-                f.bestActionGainEur,
-                f.tankLiters.toInt()
-            )
-        }
-        else -> "Δεν αναμένεται αξιόλογη αλλαγή τις επόμενες μέρες — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο."
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(theme.cardCornerDp.dp),
-        color = GlassCard,
-        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(badgeColor.copy(alpha = 0.18f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = f.headline,
-                        color = badgeColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-                Text(
-                    text = "Απλή προβολή",
-                    color = TextSecondary,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(theme.innerSurface)
-                        .clickable { onOpenSettings() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-
-            Text(
-                text = simpleAdviceText,
-                color = TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 19.sp
-            )
-
-            if (f.horizons.isNotEmpty()) {
-                HorizontalDivider(color = GlassBorder)
-                Text(
-                    text = "Τι αναμένεται τις επόμενες ημέρες",
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (theme.isBentoLayout) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        f.horizons.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { h ->
-                                    val simpleLabel = when (h.horizonDays) {
-                                        1 -> "Αύριο"
-                                        2 -> "Μεθαύριο"
-                                        else -> "Σε ${h.horizonDays} μέρες"
-                                    }
-                                    val (trendWord, dColor) = when {
-                                        h.deltaEurPerL <= -h.thresholdEurL -> "Πτώση" to AccentGreen
-                                        h.deltaEurPerL >= h.thresholdEurL -> "Άνοδος" to AccentRed
-                                        else -> "Σταθερή" to TextSecondary
-                                    }
-                                    Surface(
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(13.dp),
-                                        color = theme.innerSurface,
-                                        border = BorderStroke(1.dp, theme.innerBorder)
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Text(
-                                                text = simpleLabel,
-                                                color = TextSecondary,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = trendWord,
-                                                color = dColor,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            val numColor = when {
-                                                h.deltaEurPerL <= -0.0005 -> AccentGreen
-                                                h.deltaEurPerL >= 0.0005 -> AccentRed
-                                                else -> TextSecondary
-                                            }
-                                            Text(
-                                                text = if (isEurosMode) {
-                                                    String.format(Locale.US, "%+.2fL / %d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
-                                                } else {
-                                                    String.format(Locale.US, "%+.2f€ / %dL", h.deltaForTankEur, f.tankLiters.toInt())
-                                                },
-                                                color = numColor.copy(alpha = 0.92f),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        f.horizons.forEach { h ->
-                            val simpleLabel = when (h.horizonDays) {
-                                1 -> "Αύριο"
-                                2 -> "Μεθαύριο"
-                                else -> "Σε ${h.horizonDays} μέρες"
-                            }
-                            val (trendText, dColor) = when {
-                                h.deltaEurPerL <= -h.thresholdEurL -> (if (isEurosMode) {
-                                    String.format(Locale.US, "Πτώση (%+.2fL στα %d€)", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
-                                } else {
-                                    String.format(Locale.US, "Πτώση (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt())
-                                }) to AccentGreen
-                                h.deltaEurPerL >= h.thresholdEurL -> (if (isEurosMode) {
-                                    String.format(Locale.US, "Άνοδος (%+.2fL στα %d€)", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
-                                } else {
-                                    String.format(Locale.US, "Άνοδος (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt())
-                                }) to AccentRed
-                                else -> "Σταθερή τιμή" to TextSecondary
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = simpleLabel,
-                                    color = TextPrimary,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = trendText,
-                                    color = dColor,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ForecastGlassCard(f: MarketForecastResult) {
     val badgeColor = when (f.overallSignal) {
         ForecastSignal.WAIT -> AccentGreen
         ForecastSignal.FILL_NOW -> AccentRed
@@ -986,7 +770,7 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                 fontWeight = FontWeight.Medium
             )
 
-            if (f.diagnostics.isNotEmpty()) {
+            if (!isSimpleMode && f.diagnostics.isNotEmpty()) {
                 Text(
                     text = f.diagnostics.joinToString(" · "),
                     color = if (f.confidenceLevel == ConfidenceLevel.LOW) AccentAmber else TextSecondary,
@@ -1032,11 +816,13 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
                                                 )
-                                                Text(
-                                                    text = "${h.dirAccPct.toInt()}% bt",
-                                                    color = TextSecondary.copy(alpha = 0.8f),
-                                                    fontSize = 9.5.sp
-                                                )
+                                                if (!isSimpleMode) {
+                                                    Text(
+                                                        text = "${h.dirAccPct.toInt()}% bt",
+                                                        color = TextSecondary.copy(alpha = 0.8f),
+                                                        fontSize = 9.5.sp
+                                                    )
+                                                }
                                             }
                                             Text(
                                                 text = if (f.fillMode == FillInputMode.EUROS) {
@@ -1081,14 +867,14 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1.25f)
+                                modifier = Modifier.weight(if (isSimpleMode) 1.35f else 1.25f)
                             )
                             Text(
                                 text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
                                 color = dColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(0.70f)
+                                modifier = Modifier.weight(if (isSimpleMode) 0.85f else 0.70f)
                             )
                             Text(
                                 text = if (f.fillMode == FillInputMode.EUROS) {
@@ -1099,19 +885,21 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                                 color = dColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1.05f)
+                                modifier = Modifier.weight(if (isSimpleMode) 1.15f else 1.05f)
                             )
-                            Text(
-                                text = "${h.dirAccPct.toInt()}% bt",
-                                color = TextSecondary,
-                                fontSize = 11.sp
-                            )
+                            if (!isSimpleMode) {
+                                Text(
+                                    text = "${h.dirAccPct.toInt()}% bt",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (f.latestBrentUsd > 0) {
+            if (!isSimpleMode && f.latestBrentUsd > 0) {
                 HorizontalDivider(color = GlassBorder)
                 Text(
                     text = String.format(

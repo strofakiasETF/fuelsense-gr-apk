@@ -4,7 +4,6 @@ import java.text.Normalizer
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.cos
@@ -18,7 +17,6 @@ import kotlin.math.tan
 
 object GeoMatchUtils {
     val ATHENS_ZONE: ZoneId = ZoneId.of("Europe/Athens")
-    private val DISPLAY_DT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM HH:mm")
 
     private val STRICT_PREMIUM_WORDS = listOf(
         "ultimate", "v-power", "vpower", "racing", "action",
@@ -237,25 +235,24 @@ object GeoMatchUtils {
         return 0
     }
 
-    fun formatTimestampAthens(epochMs: Long?, isEstimated: Boolean = false): Pair<String, Double?> {
-        if (epochMs == null || epochMs <= 0L) return "Άγνωστη ώρα" to null
+    fun formatTimestampAthens(epochMs: Long?, @Suppress("UNUSED_PARAMETER") isEstimated: Boolean = false): Pair<String, Double?> {
+        if (epochMs == null || epochMs <= 0L) return "Άγνωστη ενημέρωση" to null
         return try {
             val instant = Instant.ofEpochMilli(epochMs)
-            val dt = instant.atZone(ATHENS_ZONE).toLocalDateTime()
             val now = Instant.now()
             val mins = Duration.between(instant, now).toMinutes().coerceAtLeast(0)
             val ageH = mins / 60.0
-            val nice = dt.format(DISPLAY_DT_FMT)
+            val hours = ageH.toInt()
+            val days = (ageH / 24.0).toInt()
             val rel = when {
                 mins < 2 -> "μόλις τώρα"
-                mins < 60 -> "πριν ${mins}λ"
-                ageH < 24 -> "πριν ${ageH.toInt()}ώ"
-                else -> "πριν ${(ageH / 24.0).toInt()}μ"
+                mins < 60 -> if (mins == 1L) "πριν 1 λεπτό" else "πριν $mins λεπτά"
+                hours < 24 -> if (hours == 1) "πριν 1 ώρα" else "πριν $hours ώρες"
+                else -> if (days == 1) "πριν 1 μέρα" else "πριν $days μέρες"
             }
-            val estPrefix = if (isEstimated) "~" else ""
-            "$estPrefix$nice ($rel)" to ageH
+            rel to ageH
         } catch (_: Exception) {
-            "Άγνωστη ώρα" to null
+            "Άγνωστη ενημέρωση" to null
         }
     }
 }

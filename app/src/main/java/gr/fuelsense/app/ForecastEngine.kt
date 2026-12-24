@@ -766,8 +766,8 @@ object ForecastEngine {
                         else -> ForecastSignal.NEUTRAL
                     }
                     val lbl = when (hDays) {
-                        1 -> "Αύριο (+1μ)"
-                        2 -> "Μεθαύριο (+2μ)"
+                        1 -> "Αύριο"
+                        2 -> "Μεθαύριο"
                         3 -> "Σε 3 μέρες"
                         5 -> "Σε 5 μέρες"
                         7 -> "Σε 7 μέρες"
