@@ -146,5 +146,6 @@ data class InternationalPricePoint(
     val shortLabel: String,
     val rbobEurPerL: Double,
     val brentEurPerL: Double,
-    val eurUsd: Double
+    val eurUsd: Double,
+    val brentUsdPerBbl: Double = 0.0
 )

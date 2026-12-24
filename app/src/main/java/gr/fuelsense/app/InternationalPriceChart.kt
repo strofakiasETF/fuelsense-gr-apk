@@ -59,25 +59,44 @@ private val IntlGreen = Color(0xFF34D399)
 private val IntlAmber = Color(0xFFF59E0B)
 private val IntlRed = Color(0xFFF87171)
 
+private enum class IntlChartMode {
+    RBOB_EUR_L,
+    BRENT_USD_BBL
+}
+
 @Composable
 fun InternationalPriceChartCard(f: MarketForecastResult) {
     val points = f.internationalPoints30d
     if (points.size < 5) return
 
+    var mode by remember { mutableStateOf(IntlChartMode.RBOB_EUR_L) }
+    var selectedIdx by remember(points, mode) { mutableStateOf<Int?>(null) }
+
+    val isRbob = mode == IntlChartMode.RBOB_EUR_L
+    val lineColor = if (isRbob) IntlLineCyan else IntlAmber
+
+    fun valueOf(pt: InternationalPricePoint): Double {
+        return if (isRbob) pt.rbobEurPerL else {
+            if (pt.brentUsdPerBbl > 0.0) pt.brentUsdPerBbl else pt.brentEurPerL * 158.987 * pt.eurUsd
+        }
+    }
+
     val firstPt = points.first()
     val lastPt = points.last()
-    val delta30d = lastPt.rbobEurPerL - firstPt.rbobEurPerL
-    val delta30dPct = if (firstPt.rbobEurPerL > 0.0) (delta30d / firstPt.rbobEurPerL) * 100.0 else 0.0
-    val minRbob = points.minOf { it.rbobEurPerL }
-    val maxRbob = points.maxOf { it.rbobEurPerL }
+    val firstVal = valueOf(firstPt)
+    val lastVal = valueOf(lastPt)
+    val delta30d = lastVal - firstVal
+    val delta30dPct = if (firstVal > 0.0) (delta30d / firstVal) * 100.0 else 0.0
+    val minVal = points.minOf { valueOf(it) }
+    val maxVal = points.maxOf { valueOf(it) }
 
+    val deltaThreshold = if (isRbob) 0.008 else 1.2
     val deltaColor = when {
-        delta30d <= -0.008 -> IntlGreen
-        delta30d >= 0.008 -> IntlRed
+        delta30d <= -deltaThreshold -> IntlGreen
+        delta30d >= deltaThreshold -> IntlRed
         else -> IntlTextSecondary
     }
 
-    var selectedIdx by remember(points) { mutableStateOf<Int?>(null) }
     val activePoint = selectedIdx?.let { idx -> points.getOrNull(idx) }
 
     Surface(
@@ -90,73 +109,79 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header
+            // Header + Toggle (RBOB €/L | Brent $/bbl)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = "ΔΙΕΘΝΗΣ ΤΙΜΗ ΒΕΝΖΙΝΗΣ (€/L)",
+                        text = if (isRbob) "ΔΙΕΘΝΗΣ ΒΕΝΖΙΝΗ (€/L)" else "ΒΑΡΕΛΙ BRENT ($/bbl)",
                         color = IntlTextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
+                        letterSpacing = 0.4.sp
                     )
+                    val deltaText = if (isRbob) {
+                        String.format(Locale.US, "30 ημ. · %+.3f€ (%+.1f%%)", delta30d, delta30dPct)
+                    } else {
+                        String.format(Locale.US, "30 ημ. · %+.2f$ (%+.1f%%)", delta30d, delta30dPct)
+                    }
                     Text(
-                        text = "RBOB · Τελευταίες 30 ημέρες (προ φόρων)",
-                        color = IntlTextSecondary,
-                        fontSize = 10.sp
+                        text = deltaText,
+                        color = deltaColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                if (activePoint != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(IntlLineCyan.copy(alpha = 0.16f))
-                            .clickable { selectedIdx = null }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Επαναφορά",
-                            color = IntlLineCyan,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(deltaColor.copy(alpha = 0.15f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = String.format(Locale.US, "%+.3f€ (%+.1f%%)", delta30d, delta30dPct),
-                            color = deltaColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                // Segmented mode toggle
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x33111827))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IntlToggleChip(
+                        label = "RBOB €",
+                        selected = isRbob,
+                        activeColor = IntlLineCyan,
+                        onClick = { mode = IntlChartMode.RBOB_EUR_L }
+                    )
+                    IntlToggleChip(
+                        label = "Brent $",
+                        selected = !isRbob,
+                        activeColor = IntlAmber,
+                        onClick = { mode = IntlChartMode.BRENT_USD_BBL }
+                    )
                 }
             }
 
             // Interactive tooltip OR default 30d summary bar
             if (activePoint != null) {
-                val ptDelta = activePoint.rbobEurPerL - firstPt.rbobEurPerL
-                val ptDeltaPct = if (firstPt.rbobEurPerL > 0.0) (ptDelta / firstPt.rbobEurPerL) * 100.0 else 0.0
+                val activeVal = valueOf(activePoint)
+                val ptDelta = activeVal - firstVal
+                val ptDeltaPct = if (firstVal > 0.0) (ptDelta / firstVal) * 100.0 else 0.0
+                val ptThreshold = if (isRbob) 0.005 else 0.8
                 val ptDeltaColor = when {
-                    ptDelta <= -0.005 -> IntlGreen
-                    ptDelta >= 0.005 -> IntlRed
+                    ptDelta <= -ptThreshold -> IntlGreen
+                    ptDelta >= ptThreshold -> IntlRed
                     else -> IntlTextSecondary
+                }
+                val activeBrentUsd = if (activePoint.brentUsdPerBbl > 0.0) {
+                    activePoint.brentUsdPerBbl
+                } else {
+                    activePoint.brentEurPerL * 158.987 * activePoint.eurUsd
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0x33111827))
+                        .clickable { selectedIdx = null }
                 ) {
                     Row(
                         modifier = Modifier
@@ -167,26 +192,39 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "${activePoint.shortLabel} · ΔΙΕΘΝΗΣ ΑΓΟΡΑ",
-                                color = IntlLineCyan,
-                                fontSize = 10.sp,
+                                text = "${activePoint.shortLabel} · ΠΑΤΑ ΓΙΑ ΕΠΑΝΑΦΟΡΑ",
+                                color = lineColor,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "RBOB: %.3f €/L · Brent: %.3f €/L",
-                                    activePoint.rbobEurPerL,
-                                    activePoint.brentEurPerL
-                                ),
+                                text = if (isRbob) {
+                                    String.format(
+                                        Locale.US,
+                                        "RBOB: %.3f €/L · Brent: $%.2f",
+                                        activePoint.rbobEurPerL,
+                                        activeBrentUsd
+                                    )
+                                } else {
+                                    String.format(
+                                        Locale.US,
+                                        "Brent: $%.2f/bbl · RBOB: %.3f €/L",
+                                        activeBrentUsd,
+                                        activePoint.rbobEurPerL
+                                    )
+                                },
                                 color = IntlTextPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = String.format(Locale.US, "%+.3f €/L", ptDelta),
+                                text = if (isRbob) {
+                                    String.format(Locale.US, "%+.3f €/L", ptDelta)
+                                } else {
+                                    String.format(Locale.US, "%+.2f $", ptDelta)
+                                },
                                 color = ptDeltaColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -194,12 +232,17 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                             Text(
                                 text = String.format(Locale.US, "%+.1f%% από %s", ptDeltaPct, firstPt.shortLabel),
                                 color = IntlTextSecondary,
-                                fontSize = 10.sp
+                                fontSize = 9.5.sp
                             )
                         }
                     }
                 }
             } else {
+                val lastBrentUsd = if (lastPt.brentUsdPerBbl > 0.0) {
+                    lastPt.brentUsdPerBbl
+                } else {
+                    lastPt.brentEurPerL * 158.987 * lastPt.eurUsd
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -213,29 +256,48 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IntlMiniStat(
-                            label = "ΤΕΛ. RBOB (${lastPt.shortLabel})",
-                            value = String.format(Locale.US, "%.3f €/L", lastPt.rbobEurPerL),
-                            color = IntlLineCyan
-                        )
-                        IntlMiniStat(
-                            label = "BRENT €/L",
-                            value = String.format(Locale.US, "%.3f €/L", lastPt.brentEurPerL),
-                            color = IntlAmber
-                        )
-                        IntlMiniStat(
-                            label = "ΕΥΡΟΣ 30ΗΜ",
-                            value = String.format(Locale.US, "%.3f – %.3f€", minRbob, maxRbob),
-                            color = IntlTextPrimary,
-                            alignEnd = true
-                        )
+                        if (isRbob) {
+                            IntlMiniStat(
+                                label = "ΤΕΛ. RBOB (${lastPt.shortLabel})",
+                                value = String.format(Locale.US, "%.3f €/L", lastPt.rbobEurPerL),
+                                color = IntlLineCyan
+                            )
+                            IntlMiniStat(
+                                label = "BRENT",
+                                value = String.format(Locale.US, "$%.2f/bbl", lastBrentUsd),
+                                color = IntlAmber
+                            )
+                            IntlMiniStat(
+                                label = "ΕΥΡΟΣ 30ΗΜ",
+                                value = String.format(Locale.US, "%.3f – %.3f€", minVal, maxVal),
+                                color = IntlTextPrimary,
+                                alignEnd = true
+                            )
+                        } else {
+                            IntlMiniStat(
+                                label = "ΤΕΛ. BRENT (${lastPt.shortLabel})",
+                                value = String.format(Locale.US, "$%.2f/bbl", lastBrentUsd),
+                                color = IntlAmber
+                            )
+                            IntlMiniStat(
+                                label = "RBOB €/L",
+                                value = String.format(Locale.US, "%.3f €/L", lastPt.rbobEurPerL),
+                                color = IntlLineCyan
+                            )
+                            IntlMiniStat(
+                                label = "ΕΥΡΟΣ 30ΗΜ",
+                                value = String.format(Locale.US, "$%.1f – $%.1f", minVal, maxVal),
+                                color = IntlTextPrimary,
+                                alignEnd = true
+                            )
+                        }
                     }
                 }
             }
 
             // Compact Chart Canvas
             val density = LocalDensity.current
-            val leftPadPx = with(density) { 42.dp.toPx() }
+            val leftPadPx = with(density) { 44.dp.toPx() }
             val rightPadPx = with(density) { 10.dp.toPx() }
             val topPadPx = with(density) { 10.dp.toPx() }
             val bottomPadPx = with(density) { 20.dp.toPx() }
@@ -268,13 +330,13 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(126.dp)
-                    .pointerInput(points) {
+                    .pointerInput(points, mode) {
                         detectTapGestures { offset ->
                             val idx = resolveIndexFromX(offset.x, size.width.toFloat())
                             selectedIdx = if (selectedIdx == idx) null else idx
                         }
                     }
-                    .pointerInput(points) {
+                    .pointerInput(points, mode) {
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
                                 selectedIdx = resolveIndexFromX(offset.x, size.width.toFloat())
@@ -294,11 +356,12 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 val plotW = max(1f, plotRight - plotLeft)
                 val plotH = max(1f, plotBottom - plotTop)
 
-                val dataSpan = max(0.010, maxRbob - minRbob)
-                val paddedMin = minRbob - dataSpan * 0.15
-                val paddedMax = maxRbob + dataSpan * 0.15
+                val minDataSpan = if (isRbob) 0.010 else 1.5
+                val minRealisticSpan = if (isRbob) 0.060 else 6.0
+                val dataSpan = max(minDataSpan, maxVal - minVal)
+                val paddedMin = minVal - dataSpan * 0.15
+                val paddedMax = maxVal + dataSpan * 0.15
                 val paddedSpan = paddedMax - paddedMin
-                val minRealisticSpan = 0.060
                 val yMid = (paddedMin + paddedMax) / 2.0
                 val ySpan = max(minRealisticSpan, paddedSpan)
                 val yMin = if (paddedSpan < minRealisticSpan) yMid - ySpan * 0.50 else paddedMin
@@ -308,8 +371,8 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     return plotLeft + (index.toFloat() / max(1, points.size - 1).toFloat()) * plotW
                 }
 
-                fun yFor(price: Double): Float {
-                    val frac = ((price - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
+                fun yFor(v: Double): Float {
+                    val frac = ((v - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
                     return plotBottom - frac * plotH
                 }
 
@@ -326,8 +389,13 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                         strokeWidth = 1.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
                     )
+                    val yTxt = if (isRbob) {
+                        String.format(Locale.US, "%.3f", priceVal)
+                    } else {
+                        String.format(Locale.US, "$%.1f", priceVal)
+                    }
                     drawContext.canvas.nativeCanvas.drawText(
-                        String.format(Locale.US, "%.3f", priceVal),
+                        yTxt,
                         plotLeft - 6.dp.toPx(),
                         y + 3.dp.toPx(),
                         yLabelPaint
@@ -335,7 +403,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 }
 
                 // 2. Reference baseline at 30d start price
-                val startY = yFor(firstPt.rbobEurPerL)
+                val startY = yFor(firstVal)
                 drawLine(
                     color = IntlTextSecondary.copy(alpha = 0.30f),
                     start = Offset(plotLeft, startY),
@@ -348,15 +416,15 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 val linePath = Path()
                 val fillPath = Path()
                 val x0 = xFor(0)
-                val y0 = yFor(points[0].rbobEurPerL)
+                val y0 = yFor(valueOf(points[0]))
                 linePath.moveTo(x0, y0)
                 fillPath.moveTo(x0, plotBottom)
                 fillPath.lineTo(x0, y0)
                 for (i in 0 until points.lastIndex) {
                     val px0 = xFor(i)
-                    val py0 = yFor(points[i].rbobEurPerL)
+                    val py0 = yFor(valueOf(points[i]))
                     val px1 = xFor(i + 1)
-                    val py1 = yFor(points[i + 1].rbobEurPerL)
+                    val py1 = yFor(valueOf(points[i + 1]))
                     val cx = (px0 + px1) * 0.5f
                     linePath.cubicTo(cx, py0, cx, py1, px1, py1)
                     fillPath.cubicTo(cx, py0, cx, py1, px1, py1)
@@ -368,8 +436,8 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     path = fillPath,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            IntlLineCyan.copy(alpha = 0.24f),
-                            IntlLineCyan.copy(alpha = 0.01f)
+                            lineColor.copy(alpha = 0.24f),
+                            lineColor.copy(alpha = 0.01f)
                         ),
                         startY = plotTop,
                         endY = plotBottom
@@ -377,7 +445,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 )
                 drawPath(
                     path = linePath,
-                    color = IntlLineCyan,
+                    color = lineColor,
                     style = Stroke(
                         width = 2.2.dp.toPx(),
                         cap = StrokeCap.Round,
@@ -389,22 +457,22 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 val selIdx = selectedIdx
                 if (selIdx != null && selIdx in points.indices) {
                     val sx = xFor(selIdx)
-                    val sy = yFor(points[selIdx].rbobEurPerL)
+                    val sy = yFor(valueOf(points[selIdx]))
                     drawLine(
                         color = Color(0x99FFFFFF),
                         start = Offset(sx, plotTop),
                         end = Offset(sx, plotBottom),
                         strokeWidth = 1.dp.toPx()
                     )
-                    drawCircle(color = IntlLineCyan.copy(alpha = 0.28f), radius = 8.dp.toPx(), center = Offset(sx, sy))
+                    drawCircle(color = lineColor.copy(alpha = 0.28f), radius = 8.dp.toPx(), center = Offset(sx, sy))
                     drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(sx, sy))
-                    drawCircle(color = IntlLineCyan, radius = 2.5.dp.toPx(), center = Offset(sx, sy))
+                    drawCircle(color = lineColor, radius = 2.5.dp.toPx(), center = Offset(sx, sy))
                 } else {
                     val lx = xFor(points.lastIndex)
-                    val ly = yFor(lastPt.rbobEurPerL)
-                    drawCircle(color = IntlLineCyan.copy(alpha = 0.26f), radius = 6.dp.toPx(), center = Offset(lx, ly))
+                    val ly = yFor(lastVal)
+                    drawCircle(color = lineColor.copy(alpha = 0.26f), radius = 6.dp.toPx(), center = Offset(lx, ly))
                     drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = Offset(lx, ly))
-                    drawCircle(color = IntlLineCyan, radius = 2.dp.toPx(), center = Offset(lx, ly))
+                    drawCircle(color = lineColor, radius = 2.dp.toPx(), center = Offset(lx, ly))
                 }
 
                 // 5. X-axis date ticks (start, mid, end)
@@ -424,32 +492,50 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(IntlLineCyan)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "RBOB €/L (καθαρισμένο rollover)",
-                            color = IntlTextSecondary,
-                            fontSize = 10.sp
-                        )
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(lineColor)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isRbob) "RBOB €/L (προ φόρων)" else "Brent $/βαρέλι (αργό)",
+                        color = IntlTextSecondary,
+                        fontSize = 10.sp
+                    )
                 }
                 Text(
-                    text = "Σύρε για RBOB & Brent",
+                    text = "Σύρε για ημερήσιες τιμές",
                     color = IntlTextSecondary.copy(alpha = 0.8f),
                     fontSize = 9.5.sp
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun IntlToggleChip(
+    label: String,
+    selected: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) activeColor.copy(alpha = 0.22f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) activeColor else IntlTextSecondary,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
 

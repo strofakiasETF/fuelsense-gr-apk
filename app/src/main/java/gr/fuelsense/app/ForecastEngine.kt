@@ -544,7 +544,8 @@ object ForecastEngine {
                         shortLabel = tdDates[idx].format(intlFmt),
                         rbobEurPerL = tdRbobEur[idx],
                         brentEurPerL = tdBrentEur[idx],
-                        eurUsd = tdFx[idx]
+                        eurUsd = tdFx[idx],
+                        brentUsdPerBbl = rollCleaned.brentClean[idx]
                     )
                 }
 

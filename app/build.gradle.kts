@@ -11,8 +11,8 @@ android {
         applicationId = "gr.fuelsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "2.7.0"
+        versionCode = 18
+        versionName = "2.7.2"
     }
 
     val fixedDebugStore = file("fuelsense-fixed-debug.jks")

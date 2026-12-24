@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
@@ -99,6 +100,7 @@ fun FuelSenseApp() {
     var forecast by remember { mutableStateOf<MarketForecastResult?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<LiveStationQuote?>(null) }
 
     var stationPriceJumps by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
@@ -207,7 +209,7 @@ fun FuelSenseApp() {
                     .padding(padding)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp)
             ) {
                 item {
                     Row(
@@ -232,7 +234,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.7.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.7.2", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -341,6 +343,41 @@ fun FuelSenseApp() {
                         LoadingGlassCard("Δεν υπάρχουν αποθηκευμένα πρατήρια. Πάτα + για προσθήκη.")
                     }
                 }
+
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showInfoDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = GlassCard,
+                        border = BorderStroke(1.dp, GlassBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "Πληροφορίες",
+                                tint = AccentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Info · Πώς δουλεύει & Συντομογραφίες",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -357,7 +394,7 @@ fun FuelSenseApp() {
                     deixtoId = candidate.deixtoId,
                     fuelmapId = candidate.fuelmapId,
                     brand = candidate.brand,
-                    label = "${candidate.brand} — ${candidate.address.take(28)}",
+                    label = "${candidate.brand} — ${candidate.address}",
                     address = candidate.address,
                     lat = candidate.lat,
                     lon = candidate.lon
@@ -390,6 +427,13 @@ fun FuelSenseApp() {
                 editingStation = null
                 refreshStationsOnly(stations)
             }
+        )
+    }
+
+    if (showInfoDialog) {
+        AppInfoDialog(
+            versionLabel = "v2.7.2",
+            onDismiss = { showInfoDialog = false }
         )
     }
 }
@@ -635,30 +679,37 @@ private fun StationGlassCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     BrandLogoBadge(
                         brand = quote.station.brand,
                         badgeSize = 42.dp
                     )
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val fullTitle = if (quote.station.address.isNotBlank()) {
+                            "${quote.station.brand} — ${quote.station.address}"
+                        } else {
+                            quote.station.label
+                        }
                         Text(
-                            text = quote.station.label,
+                            text = fullTitle,
                             color = TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp
                         )
-                        Text(
-                            text = quote.fuelName ?: quote.station.address,
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        quote.fuelName?.takeIf { it.isNotBlank() }?.let { productName ->
+                            Text(
+                                text = productName,
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
                     }
                 }
 
