@@ -86,7 +86,11 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
 
     val delta10d = lastPoint.priceEur - todayPoint.priceEur
     val delta10dPct = if (todayPoint.priceEur > 0.0) (delta10d / todayPoint.priceEur) * 100.0 else 0.0
+    val isEurosMode = f.fillMode == FillInputMode.EUROS
     val delta10dTank = delta10d * f.tankLiters
+    val delta10dLiters = if (isEurosMode && todayPoint.priceEur > 0.5 && lastPoint.priceEur > 0.5) {
+        (f.fillBudgetEur / lastPoint.priceEur) - (f.fillBudgetEur / todayPoint.priceEur)
+    } else 0.0
 
     val forecastColor = when {
         delta10d <= -0.004 -> ChartGreen
@@ -171,6 +175,9 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 if (activePoint != null) {
                     val diffVsToday = activePoint.priceEur - todayPoint.priceEur
                     val diffTank = diffVsToday * f.tankLiters
+                    val diffLiters = if (isEurosMode && todayPoint.priceEur > 0.5 && activePoint.priceEur > 0.5) {
+                        (f.fillBudgetEur / activePoint.priceEur) - (f.fillBudgetEur / todayPoint.priceEur)
+                    } else 0.0
                     val diffColor = when {
                         diffVsToday <= -0.002 -> ChartGreen
                         diffVsToday >= 0.002 -> ChartRed
@@ -212,7 +219,11 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = String.format(Locale.US, "%+.2f€ / %dL", diffTank, f.tankLiters.toInt()),
+                                text = if (isEurosMode) {
+                                    String.format(Locale.US, "%+.2fL / %d€", diffLiters, f.fillBudgetEur.toInt())
+                                } else {
+                                    String.format(Locale.US, "%+.2f€ / %dL", diffTank, f.tankLiters.toInt())
+                                },
                                 color = diffColor,
                                 fontSize = 11.sp
                             )
@@ -614,13 +625,23 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 "Ορίζοντες +1..+5μ από μοντέλο ${f.modelVersionLabel}, +6..+10μ αποσβενόμενη προέκταση · Σύρε στο γράφημα για τιμές."
             }
             Text(
-                text = String.format(
-                    Locale.US,
-                    "Εκτίμηση 10ημέρου: %+.2f€ στα %dL · %s",
-                    delta10dTank,
-                    f.tankLiters.toInt(),
-                    modelHorizonNote
-                ),
+                text = if (isEurosMode) {
+                    String.format(
+                        Locale.US,
+                        "Εκτίμηση 10ημέρου: %+.2fL στα %d€ · %s",
+                        delta10dLiters,
+                        f.fillBudgetEur.toInt(),
+                        modelHorizonNote
+                    )
+                } else {
+                    String.format(
+                        Locale.US,
+                        "Εκτίμηση 10ημέρου: %+.2f€ στα %dL · %s",
+                        delta10dTank,
+                        f.tankLiters.toInt(),
+                        modelHorizonNote
+                    )
+                },
                 color = ChartTextSecondary.copy(alpha = 0.88f),
                 fontSize = 10.sp,
                 lineHeight = 14.sp

@@ -72,6 +72,23 @@ data class NearbyStationCandidate(
     val distanceKm: Double?
 )
 
+enum class FillInputMode(val storageKey: String) {
+    LITERS("liters"),
+    EUROS("euros");
+
+    companion object {
+        fun fromKey(raw: String?): FillInputMode {
+            return entries.firstOrNull { it.storageKey == raw } ?: LITERS
+        }
+    }
+}
+
+data class FillSelection(
+    val mode: FillInputMode = FillInputMode.LITERS,
+    val liters: Double = 30.0,
+    val euros: Double = 30.0
+)
+
 enum class ForecastSignal {
     WAIT, FILL_NOW, NEUTRAL
 }
@@ -95,6 +112,7 @@ data class HorizonForecast(
     val deltaEurPerL: Double,
     val deltaPct: Double,
     val deltaForTankEur: Double,
+    val deltaLitersForBudget: Double = 0.0,
     val dirAccPct: Double,
     val signal: ForecastSignal,
     val maeEurL: Double = 0.004,
@@ -108,10 +126,13 @@ data class MarketForecastResult(
     val latestRbobUsd: Double,
     val latestEurUsd: Double,
     val tankLiters: Double,
+    val fillMode: FillInputMode = FillInputMode.LITERS,
+    val fillBudgetEur: Double = 30.0,
     val overallSignal: ForecastSignal,
     val headline: String,
     val subline: String,
     val bestActionGainEur: Double,
+    val bestActionGainLiters: Double = 0.0,
     val horizons: List<HorizonForecast>,
     val error: String? = null,
     val retailDataDate: String = "—",

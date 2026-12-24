@@ -159,7 +159,7 @@ fun FuelSenseApp(
     val theme = LocalFuelSenseTheme.current
 
     var stations by remember { mutableStateOf(StationStore.loadStations(context)) }
-    var tankLiters by remember { mutableStateOf(StationStore.loadTankLiters(context)) }
+    var fillSelection by remember { mutableStateOf(StationStore.loadFillSelection(context)) }
     var quotes by remember { mutableStateOf<List<LiveStationQuote>>(emptyList()) }
     var forecast by remember { mutableStateOf<MarketForecastResult?>(null) }
     var isLoading by remember { mutableStateOf(true) }
@@ -203,7 +203,7 @@ fun FuelSenseApp(
 
     fun refreshAll(
         currentStations: List<SavedStation> = stations,
-        liters: Double = tankLiters,
+        selection: FillSelection = fillSelection,
         forceMarketRefresh: Boolean = false
     ) {
         scope.launch {
@@ -214,7 +214,7 @@ fun FuelSenseApp(
                 )
             }
             val forecastJob = async {
-                ForecastEngine.computeMarketForecast(context, liters, forceRefresh = forceMarketRefresh)
+                ForecastEngine.computeMarketForecast(context, selection, forceRefresh = forceMarketRefresh)
             }
             val batch = quotesJob.await()
             ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
@@ -307,7 +307,7 @@ fun FuelSenseApp(
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.9.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.10.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -366,12 +366,12 @@ fun FuelSenseApp(
                 }
 
                 item {
-                    TankLitersBar(
-                        selectedLiters = tankLiters,
-                        onSelect = { newL ->
-                            tankLiters = newL
-                            StationStore.saveTankLiters(context, newL)
-                            forecast = forecast?.let { ForecastEngine.rescaleForTankLiters(it, newL) }
+                    FillAmountBar(
+                        selection = fillSelection,
+                        onSelect = { newSel ->
+                            fillSelection = newSel
+                            StationStore.saveFillSelection(context, newSel)
+                            forecast = forecast?.let { ForecastEngine.rescaleForFillSelection(it, newSel) }
                         }
                     )
                 }
@@ -442,7 +442,7 @@ fun FuelSenseApp(
                     StationGlassCard(
                         quote = quote,
                         cheapestPrice = cheapestPrice,
-                        tankLiters = tankLiters,
+                        fillSelection = fillSelection,
                         forecast = forecast,
                         recentPriceJumpEur = stationPriceJumps[quote.station.id],
                         isSimpleMode = isSimpleMode,
@@ -558,7 +558,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.9.0",
+            versionLabel = "v2.10.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -602,48 +602,103 @@ fun FuelSenseApp(
 }
 
 @Composable
-private fun TankLitersBar(selectedLiters: Double, onSelect: (Double) -> Unit) {
+private fun FillAmountBar(
+    selection: FillSelection,
+    onSelect: (FillSelection) -> Unit
+) {
     val theme = LocalFuelSenseTheme.current
     val options = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0)
     val chipCorner = if (theme.isBentoLayout) 12.dp else 10.dp
+    val isLitersMode = selection.mode == FillInputMode.LITERS
+    val isEurosMode = selection.mode == FillInputMode.EUROS
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = "Ρεζερβουάρ (${selectedLiters.toInt()}L):",
-            color = TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            options.forEach { liters ->
-                val active = liters == selectedLiters
-                Surface(
-                    shape = RoundedCornerShape(chipCorner),
-                    color = if (active) AccentBlue.copy(alpha = 0.20f) else GlassCard,
-                    border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(chipCorner))
-                        .clickable { onSelect(liters) }
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(vertical = 7.dp)
+        // Row 1: Tank volume in Liters (20-70L)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (isLitersMode) "Ποσότητα ρεζερβουάρ (${selection.liters.toInt()}L):" else "Ποσότητα ρεζερβουάρ (λίτρα):",
+                color = if (isLitersMode) AccentBlue else TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (isLitersMode) FontWeight.SemiBold else FontWeight.Medium
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                options.forEach { liters ->
+                    val active = isLitersMode && liters == selection.liters
+                    Surface(
+                        shape = RoundedCornerShape(chipCorner),
+                        color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
+                        border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(chipCorner))
+                            .clickable {
+                                onSelect(selection.copy(mode = FillInputMode.LITERS, liters = liters))
+                            }
                     ) {
-                        Text(
-                            text = "${liters.toInt()}L",
-                            color = if (active) AccentBlue else TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "${liters.toInt()}L",
+                                color = if (active) AccentBlue else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Row 2: Fill budget in Euros (20-70€)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€):" else "ή Ποσό γεμίσματος (€):",
+                color = if (isEurosMode) AccentGreen else TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (isEurosMode) FontWeight.SemiBold else FontWeight.Medium
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                options.forEach { euros ->
+                    val active = isEurosMode && euros == selection.euros
+                    Surface(
+                        shape = RoundedCornerShape(chipCorner),
+                        color = if (active) AccentGreen.copy(alpha = 0.20f) else GlassCard,
+                        border = BorderStroke(1.dp, if (active) AccentGreen else GlassBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(chipCorner))
+                            .clickable {
+                                onSelect(selection.copy(mode = FillInputMode.EUROS, euros = euros))
+                            }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "${euros.toInt()}€",
+                                color = if (active) AccentGreen else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -663,20 +718,41 @@ private fun SimpleForecastGlassCard(
         ForecastSignal.NEUTRAL -> AccentBlue
     }
 
+    val isEurosMode = f.fillMode == FillInputMode.EUROS
     val simpleAdviceText = when {
         f.error != null -> f.subline
-        f.overallSignal == ForecastSignal.WAIT -> String.format(
-            Locale.US,
-            "Οι τιμές αναμένεται να πέσουν — μπορείς να κερδίσεις ~%.2f€ στα %dL.",
-            f.bestActionGainEur,
-            f.tankLiters.toInt()
-        )
-        f.overallSignal == ForecastSignal.FILL_NOW -> String.format(
-            Locale.US,
-            "Οι τιμές αναμένεται να ανέβουν — συμφέρει να γεμίσεις σήμερα (~%.2f€ όφελος στα %dL).",
-            f.bestActionGainEur,
-            f.tankLiters.toInt()
-        )
+        f.overallSignal == ForecastSignal.WAIT -> if (isEurosMode) {
+            String.format(
+                Locale.US,
+                "Οι τιμές αναμένεται να πέσουν — με %d€ θα πάρεις ~+%.2fL παραπάνω (~%.2f€).",
+                f.fillBudgetEur.toInt(),
+                f.bestActionGainLiters,
+                f.bestActionGainEur
+            )
+        } else {
+            String.format(
+                Locale.US,
+                "Οι τιμές αναμένεται να πέσουν — μπορείς να κερδίσεις ~%.2f€ στα %dL.",
+                f.bestActionGainEur,
+                f.tankLiters.toInt()
+            )
+        }
+        f.overallSignal == ForecastSignal.FILL_NOW -> if (isEurosMode) {
+            String.format(
+                Locale.US,
+                "Οι τιμές αναμένεται να ανέβουν — συμφέρει να γεμίσεις σήμερα (γλιτώνεις ~%.2fL / ~%.2f€ στα %d€).",
+                f.bestActionGainLiters,
+                f.bestActionGainEur,
+                f.fillBudgetEur.toInt()
+            )
+        } else {
+            String.format(
+                Locale.US,
+                "Οι τιμές αναμένεται να ανέβουν — συμφέρει να γεμίσεις σήμερα (~%.2f€ όφελος στα %dL).",
+                f.bestActionGainEur,
+                f.tankLiters.toInt()
+            )
+        }
         else -> "Δεν αναμένεται αξιόλογη αλλαγή τις επόμενες μέρες — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο."
     }
 
@@ -775,7 +851,11 @@ private fun SimpleForecastGlassCard(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
-                                                text = String.format(Locale.US, "%+.2f€ / %dL", h.deltaForTankEur, f.tankLiters.toInt()),
+                                                text = if (isEurosMode) {
+                                                    String.format(Locale.US, "%+.2fL / %d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                                } else {
+                                                    String.format(Locale.US, "%+.2f€ / %dL", h.deltaForTankEur, f.tankLiters.toInt())
+                                                },
                                                 color = dColor.copy(alpha = 0.9f),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -798,12 +878,16 @@ private fun SimpleForecastGlassCard(
                                 else -> "Σε ${h.horizonDays} μέρες"
                             }
                             val (trendText, dColor) = when {
-                                h.deltaEurPerL <= -h.thresholdEurL -> String.format(
-                                    Locale.US, "Πτώση (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt()
-                                ) to AccentGreen
-                                h.deltaEurPerL >= h.thresholdEurL -> String.format(
-                                    Locale.US, "Άνοδος (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt()
-                                ) to AccentRed
+                                h.deltaEurPerL <= -h.thresholdEurL -> (if (isEurosMode) {
+                                    String.format(Locale.US, "Πτώση (%+.2fL στα %d€)", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                } else {
+                                    String.format(Locale.US, "Πτώση (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt())
+                                }) to AccentGreen
+                                h.deltaEurPerL >= h.thresholdEurL -> (if (isEurosMode) {
+                                    String.format(Locale.US, "Άνοδος (%+.2fL στα %d€)", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                } else {
+                                    String.format(Locale.US, "Άνοδος (%+.2f€ στα %dL)", h.deltaForTankEur, f.tankLiters.toInt())
+                                }) to AccentRed
                                 else -> "Σταθερή τιμή" to TextSecondary
                             }
                             Row(
@@ -948,7 +1032,11 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                                                 )
                                             }
                                             Text(
-                                                text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
+                                                text = if (f.fillMode == FillInputMode.EUROS) {
+                                                    String.format(Locale.US, "%+.2fL/%d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                                } else {
+                                                    String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt())
+                                                },
                                                 color = dColor,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Bold
@@ -996,7 +1084,11 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                                 modifier = Modifier.weight(0.70f)
                             )
                             Text(
-                                text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
+                                text = if (f.fillMode == FillInputMode.EUROS) {
+                                    String.format(Locale.US, "%+.2fL/%d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                } else {
+                                    String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt())
+                                },
                                 color = dColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1076,7 +1168,7 @@ private fun openStationInGoogleMaps(context: Context, station: SavedStation) {
 private fun StationGlassCard(
     quote: LiveStationQuote,
     cheapestPrice: Double?,
-    tankLiters: Double,
+    fillSelection: FillSelection,
     forecast: MarketForecastResult?,
     recentPriceJumpEur: Double?,
     isSimpleMode: Boolean,
@@ -1242,13 +1334,32 @@ private fun StationGlassCard(
             }
 
             if (quote.priceEur != null) {
-                val tankCost = quote.priceEur * tankLiters
                 val diffFromCheapestPerL = if (cheapestPrice != null) (quote.priceEur - cheapestPrice) else 0.0
-                val diffFromCheapest = diffFromCheapestPerL * tankLiters
-                val diffText = if (isCheapest) {
-                    "Φθηνότερο · ${tankLiters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
+                val diffText = if (fillSelection.mode == FillInputMode.EUROS) {
+                    val budget = fillSelection.euros
+                    val litersReceived = if (quote.priceEur > 0.0) budget / quote.priceEur else 0.0
+                    val maxLiters = if (cheapestPrice != null && cheapestPrice > 0.0) budget / cheapestPrice else litersReceived
+                    val litersLost = (maxLiters - litersReceived).coerceAtLeast(0.0)
+                    when {
+                        isCheapest -> String.format(Locale.US, "Φθηνότερο · %d€ = %.2fL", budget.toInt(), litersReceived)
+                        litersLost >= 0.01 -> String.format(
+                            Locale.US,
+                            "%d€ = %.2fL (-%.2fL λιγότερα)",
+                            budget.toInt(),
+                            litersReceived,
+                            litersLost
+                        )
+                        else -> String.format(Locale.US, "%d€ = %.2fL", budget.toInt(), litersReceived)
+                    }
                 } else {
-                    "${tankLiters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)} (+${String.format(Locale.US, "%.2f€", diffFromCheapest)} ακριβότερο)"
+                    val liters = fillSelection.liters
+                    val tankCost = quote.priceEur * liters
+                    val diffFromCheapest = diffFromCheapestPerL * liters
+                    if (isCheapest) {
+                        "Φθηνότερο · ${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
+                    } else {
+                        "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)} (+${String.format(Locale.US, "%.2f€", diffFromCheapest)} ακριβότερο)"
+                    }
                 }
 
                 Text(

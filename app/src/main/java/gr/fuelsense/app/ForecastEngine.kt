@@ -358,29 +358,69 @@ object ForecastEngine {
         return doubleArrayOf(m[0][3], m[1][3], m[2][3])
     }
 
-    /**
-     * Instant local recalculation when user taps a different tank size (20L/30L/40L/50L),
-     * avoiding redundant Yahoo Finance / iMEdD network calls.
-     */
-    fun rescaleForTankLiters(existing: MarketForecastResult, newTankLiters: Double): MarketForecastResult {
-        if (existing.error != null || existing.horizons.isEmpty()) {
-            return existing.copy(tankLiters = newTankLiters)
+    private fun effectiveLitersFor(selection: FillSelection, refPriceEur: Double): Double {
+        return when (selection.mode) {
+            FillInputMode.LITERS -> selection.liters
+            FillInputMode.EUROS -> {
+                val safePrice = if (refPriceEur > 0.5) refPriceEur else 1.80
+                selection.euros / safePrice
+            }
         }
+    }
+
+    private fun computeDeltaLitersForBudget(
+        budgetEur: Double,
+        basePriceEur: Double,
+        deltaPriceEur: Double
+    ): Double {
+        if (budgetEur <= 0.0 || basePriceEur <= 0.5) return 0.0
+        val futurePrice = (basePriceEur + deltaPriceEur).coerceAtLeast(0.50)
+        return (budgetEur / futurePrice) - (budgetEur / basePriceEur)
+    }
+
+    /**
+     * Instant local recalculation when user taps a different tank size (20–70L) or budget (20–70€),
+     * avoiding redundant network calls.
+     */
+    fun rescaleForFillSelection(
+        existing: MarketForecastResult,
+        selection: FillSelection
+    ): MarketForecastResult {
+        if (existing.error != null || existing.horizons.isEmpty()) {
+            return existing.copy(
+                tankLiters = selection.liters,
+                fillMode = selection.mode,
+                fillBudgetEur = selection.euros
+            )
+        }
+        val effLiters = effectiveLitersFor(selection, existing.latestRetailAvgEur)
         val updatedHorizons = existing.horizons.map { h ->
-            h.copy(deltaForTankEur = h.deltaEurPerL * newTankLiters)
+            val dLiters = if (selection.mode == FillInputMode.EUROS) {
+                computeDeltaLitersForBudget(selection.euros, existing.latestRetailAvgEur, h.deltaEurPerL)
+            } else {
+                0.0
+            }
+            h.copy(
+                deltaForTankEur = h.deltaEurPerL * effLiters,
+                deltaLitersForBudget = dLiters
+            )
         }
         val decision = buildHeadlineDecision(
             horizons = updatedHorizons,
-            tankLiters = newTankLiters,
+            fillSelection = selection,
+            refPriceEur = existing.latestRetailAvgEur,
             confidenceLevel = existing.confidenceLevel
         )
         return existing.copy(
-            tankLiters = newTankLiters,
+            tankLiters = selection.liters,
+            fillMode = selection.mode,
+            fillBudgetEur = selection.euros,
             horizons = updatedHorizons,
             overallSignal = decision.signal,
             headline = decision.headline,
             subline = decision.subline,
             bestActionGainEur = decision.gainEur,
+            bestActionGainLiters = decision.gainLiters,
             refThresholdEurL = decision.refThreshold
         )
     }
@@ -390,12 +430,14 @@ object ForecastEngine {
         val headline: String,
         val subline: String,
         val gainEur: Double,
+        val gainLiters: Double,
         val refThreshold: Double
     )
 
     private fun buildHeadlineDecision(
         horizons: List<HorizonForecast>,
-        tankLiters: Double,
+        fillSelection: FillSelection,
+        refPriceEur: Double,
         confidenceLevel: ConfidenceLevel
     ): HeadlineDecision {
         val f2 = horizons.firstOrNull { it.horizonDays == 2 }
@@ -415,9 +457,11 @@ object ForecastEngine {
             ((f2.deltaEurPerL > 0.002 && f3.deltaEurPerL < -0.002) ||
                 (f2.deltaEurPerL < -0.002 && f3.deltaEurPerL > 0.002))
 
-        // Require both per-liter MAE threshold AND meaningful tank savings (>= 0.25€ for >=30L)
-        val minTankGainEur = max(0.15, min(0.25, tankLiters * 0.0085))
+        // Require both per-liter MAE threshold AND meaningful savings
+        val effLiters = effectiveLitersFor(fillSelection, refPriceEur)
+        val minTankGainEur = max(0.15, min(0.25, effLiters * 0.0085))
         val gainEur = abs(refDelta.deltaForTankEur)
+        val gainLiters = abs(refDelta.deltaLitersForBudget)
         val exceedsThreshold = abs(refDelta.deltaEurPerL) >= refDelta.thresholdEurL && gainEur >= minTankGainEur
 
         val overall = when {
@@ -428,11 +472,26 @@ object ForecastEngine {
             else -> ForecastSignal.FILL_NOW
         }
 
+        val isEurosMode = fillSelection.mode == FillInputMode.EUROS
         val (headline, subline) = when (overall) {
-            ForecastSignal.WAIT -> "ΠΕΡΙΜΕΝΕ ${refDelta.horizonDays} ΜΕΡΕΣ" to
-                "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
-            ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to
-                "Αναμενόμενη άνοδος +${String.format(Locale.US, "%.2f", refDelta.deltaPct)}% — γλιτώνεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${tankLiters.toInt()}L"
+            ForecastSignal.WAIT -> "ΠΕΡΙΜΕΝΕ ${refDelta.horizonDays} ΜΕΡΕΣ" to if (isEurosMode) {
+                String.format(
+                    Locale.US,
+                    "Αναμενόμενη πτώση %.2f%% — παίρνεις +%.2fL παραπάνω (~%.2f€) στα %d€",
+                    abs(refDelta.deltaPct), gainLiters, gainEur, fillSelection.euros.toInt()
+                )
+            } else {
+                "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
+            }
+            ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to if (isEurosMode) {
+                String.format(
+                    Locale.US,
+                    "Αναμενόμενη άνοδος +%.2f%% — γλιτώνεις ~%.2fL (~%.2f€) στα %d€",
+                    refDelta.deltaPct, gainLiters, gainEur, fillSelection.euros.toInt()
+                )
+            } else {
+                "Αναμενόμενη άνοδος +${String.format(Locale.US, "%.2f", refDelta.deltaPct)}% — γλιτώνεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
+            }
             ForecastSignal.NEUTRAL -> {
                 val reason = when {
                     horizonsConflict -> "Μικτά σήματα (+2μ/+3μ διαφωνούν) — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
@@ -442,12 +501,12 @@ object ForecastEngine {
                 "ΣΤΑΘΕΡΕΣ ΤΙΜΕΣ" to reason
             }
         }
-        return HeadlineDecision(overall, headline, subline, gainEur, refDelta.thresholdEurL)
+        return HeadlineDecision(overall, headline, subline, gainEur, gainLiters, refDelta.thresholdEurL)
     }
 
     suspend fun computeMarketForecast(
         context: Context,
-        tankLiters: Double,
+        fillSelection: FillSelection,
         forceRefresh: Boolean = false
     ): MarketForecastResult =
         withContext(Dispatchers.IO) {
@@ -456,7 +515,7 @@ object ForecastEngine {
             if (!forceRefresh && cached != null && cached.error == null &&
                 (System.currentTimeMillis() - lastCachedAtMs) < MEMORY_CACHE_TTL_MS
             ) {
-                return@withContext rescaleForTankLiters(cached, tankLiters)
+                return@withContext rescaleForFillSelection(cached, fillSelection)
             }
 
             try {
@@ -694,7 +753,13 @@ object ForecastEngine {
                     // Dynamic threshold tied to walk-forward MAE
                     val dynThreshold = max(0.004, m.maeEurL * 1.15)
                     val pct = (pred / curRetailGross) * 100.0
-                    val eurTank = pred * tankLiters
+                    val effLiters = effectiveLitersFor(fillSelection, curRetailGross)
+                    val eurTank = pred * effLiters
+                    val deltaLitersBudget = if (fillSelection.mode == FillInputMode.EUROS) {
+                        computeDeltaLitersForBudget(fillSelection.euros, curRetailGross, pred)
+                    } else {
+                        0.0
+                    }
                     val sig = when {
                         pred <= -dynThreshold -> ForecastSignal.WAIT
                         pred >= dynThreshold -> ForecastSignal.FILL_NOW
@@ -714,6 +779,7 @@ object ForecastEngine {
                         deltaEurPerL = pred,
                         deltaPct = pct,
                         deltaForTankEur = eurTank,
+                        deltaLitersForBudget = deltaLitersBudget,
                         dirAccPct = m.dirAccPct,
                         signal = sig,
                         maeEurL = m.maeEurL,
@@ -871,7 +937,8 @@ object ForecastEngine {
 
                 val decision = buildHeadlineDecision(
                     horizons = forecasts,
-                    tankLiters = tankLiters,
+                    fillSelection = fillSelection,
+                    refPriceEur = curRetailGross,
                     confidenceLevel = confidenceLevel
                 )
 
@@ -893,11 +960,14 @@ object ForecastEngine {
                     latestBrentUsd = tdBrentUsdRaw.last(),
                     latestRbobUsd = tdRbobUsdRaw.last(),
                     latestEurUsd = tdFx.last(),
-                    tankLiters = tankLiters,
+                    tankLiters = fillSelection.liters,
+                    fillMode = fillSelection.mode,
+                    fillBudgetEur = fillSelection.euros,
                     overallSignal = decision.signal,
                     headline = decision.headline,
                     subline = decision.subline,
                     bestActionGainEur = decision.gainEur,
+                    bestActionGainLiters = decision.gainLiters,
                     horizons = forecasts,
                     retailDataDate = retailLastDate.format(DateTimeFormatter.ofPattern("dd/MM")),
                     retailLagDays = retailLagDays,
@@ -925,7 +995,9 @@ object ForecastEngine {
                     latestBrentUsd = 0.0,
                     latestRbobUsd = 0.0,
                     latestEurUsd = 0.0,
-                    tankLiters = tankLiters,
+                    tankLiters = fillSelection.liters,
+                    fillMode = fillSelection.mode,
+                    fillBudgetEur = fillSelection.euros,
                     overallSignal = ForecastSignal.NEUTRAL,
                     headline = "Μη διαθέσιμη πρόβλεψη",
                     subline = "Έλεγξε τη σύνδεση στο διαδίκτυο και πάτα ανανέωση.",
