@@ -513,17 +513,16 @@ object ForecastEngine {
                 "Αναμενόμενη άνοδος +${String.format(Locale.US, "%.2f", refDelta.deltaPct)}% — γλιτώνεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
             }
             ForecastSignal.NEUTRAL -> {
-                val reason = when {
-                    waitAlreadyBeatenByStation -> String.format(
+                when {
+                    waitAlreadyBeatenByStation -> "ΒΑΛΕ ΣΗΜΕΡΑ" to String.format(
                         Locale.US,
-                        "Το φθηνότερο πρατήριό σου είναι ήδη %.3f€/L κάτω από τον Μ.Ο. — συμφέρει να βάλεις τώρα",
+                        "Το φθηνότερο πρατήριό σου είναι ήδη %.3f€/L κάτω από τον Μ.Ο. — συμφέρει να βάλεις σήμερα",
                         stationDiscountEurL
                     )
-                    horizonsConflict -> "Μικτά σήματα (+2μ/+3μ διαφωνούν) — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
-                    confidenceLevel == ConfidenceLevel.LOW -> "Χαμηλή βεβαιότητα αγοράς — προτίμησε απλώς το φθηνότερο πρατήριο"
-                    else -> "Μικρή μεταβολή (<${String.format(Locale.US, "%.3f", effectiveThreshold)} €/L ή <${String.format(Locale.US, "%.2f", minTankGainEur)}€) — βάλε στο φθηνότερο πρατήριο"
+                    horizonsConflict -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Μικτά σήματα — δεν ξεχωρίζει μέρα, βάλε σήμερα ή όποτε σε βολεύει στο φθηνότερο πρατήριο"
+                    confidenceLevel == ConfidenceLevel.LOW -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Χαμηλή βεβαιότητα αγοράς — δεν αξίζει να περιμένεις, βάλε στο φθηνότερο πρατήριο"
+                    else -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Σταθερές τιμές (<${String.format(Locale.US, "%.3f", effectiveThreshold)} €/L) — ίδια τιμή σήμερα και τις επόμενες μέρες"
                 }
-                "ΣΤΑΘΕΡΕΣ ΤΙΜΕΣ" to reason
             }
         }
         return HeadlineDecision(overall, headline, subline, gainEur, gainLiters, effectiveThreshold)
@@ -647,10 +646,11 @@ object ForecastEngine {
                 // 2. Calendar-day alignment over the last ~230 days up to max(retailLast, tradingLast)
                 val retailLastDate = retailRaw.lastKey()
                 val tradingLastDate = tdMap.lastKey()
+                val todayCalendarDate = LocalDate.now(GeoMatchUtils.ATHENS_ZONE)
                 val endDate = maxOf(retailLastDate, tradingLastDate)
                 val startDate = endDate.minusDays(230)
 
-                val retailLagDays = ChronoUnit.DAYS.between(retailLastDate, endDate).toInt().coerceAtLeast(0)
+                val retailLagDays = ChronoUnit.DAYS.between(retailLastDate, todayCalendarDate).toInt().coerceAtLeast(0)
                 if (retailLagDays >= 2) {
                     diagnostics.add("Μ.Ο. Ελλάδας με καθυστέρηση ${retailLagDays}ημ")
                 }
@@ -812,63 +812,145 @@ object ForecastEngine {
                         thresholdEurL = dynThreshold
                     )
                 }
-                val forecasts = allForecasts.filter { it.horizonDays in listOf(1, 2, 3, 5) }
-
-                // Build 25-day actual history (-24..0) + 5-day future forecast (+1..+5) = 30 days total
-                val shortFmt = DateTimeFormatter.ofPattern("dd/MM")
-                val chartPoints = mutableListOf<PriceChartPoint>()
-                for (offset in -24..0) {
-                    val idx = (rIdx + offset).coerceIn(0, n - 1)
-                    val dt = calDates[idx]
-                    chartPoints.add(
-                        PriceChartPoint(
-                            dateIso = dt.toString(),
-                            shortLabel = dt.format(shortFmt),
-                            dayOffset = offset,
-                            priceEur = retGrossD[idx],
-                            isForecast = false,
-                            isDirectModel = true,
-                            bandHalfWidthEur = 0.0
-                        )
-                    )
-                }
-
-                val hasDirect10d = allHorizonPreds.containsKey(5)
+                val lagDays = retailLagDays.coerceIn(0, 4)
                 val anchorDeltas = TreeMap<Int, Double>().apply { put(0, 0.0) }
                 val anchorMaes = TreeMap<Int, Double>().apply { put(0, 0.0) }
                 allHorizonPreds.forEach { (hDay, pair) ->
-                    if (hDay <= 5) {
-                        anchorDeltas[hDay] = pair.first
-                        anchorMaes[hDay] = pair.second
+                    anchorDeltas[hDay] = pair.first
+                    anchorMaes[hDay] = pair.second
+                }
+                val maxAnchorKey = anchorDeltas.lastKey()
+                val maxAnchorMae = anchorMaes[maxAnchorKey] ?: 0.0116
+
+                fun lookupDeltaAndMae(stepFromAnchor: Int): Pair<Double, Double> {
+                    if (stepFromAnchor <= 0) return 0.0 to 0.0
+                    val exactDelta = anchorDeltas[stepFromAnchor]
+                    val exactMae = anchorMaes[stepFromAnchor]
+                    if (exactDelta != null && exactMae != null) {
+                        return exactDelta to exactMae
+                    }
+                    val lowEntry = anchorDeltas.floorEntry(stepFromAnchor)
+                    val highEntry = anchorDeltas.ceilingEntry(stepFromAnchor)
+                    if (lowEntry != null && highEntry != null && highEntry.key > lowEntry.key) {
+                        val frac = (stepFromAnchor - lowEntry.key).toDouble() / (highEntry.key - lowEntry.key).toDouble()
+                        val d = lowEntry.value + frac * (highEntry.value - lowEntry.value)
+                        val lowMae = anchorMaes[lowEntry.key] ?: 0.004
+                        val highMae = anchorMaes[highEntry.key] ?: lowMae
+                        val m = lowMae + frac * (highMae - lowMae)
+                        return d to m
+                    }
+                    val lastKey = lowEntry?.key ?: maxAnchorKey
+                    val prevEntry = anchorDeltas.lowerEntry(lastKey)
+                    val lastDelta = lowEntry?.value ?: 0.0
+                    val slope = if (prevEntry != null && lastKey > prevEntry.key) {
+                        (lastDelta - prevEntry.value) / (lastKey - prevEntry.key).toDouble()
+                    } else 0.0
+                    var extDelta = lastDelta
+                    var factor = 0.65
+                    for (k in (lastKey + 1)..stepFromAnchor) {
+                        extDelta += slope * factor
+                        factor *= 0.65
+                    }
+                    val baseMae = anchorMaes[lastKey] ?: maxAnchorMae
+                    val scale = sqrt(max(1, stepFromAnchor).toDouble() / max(1, lastKey).toDouble())
+                    return extDelta to (baseMae * scale)
+                }
+
+                // Today's estimated price (bridging lagDays from last published M.O.)
+                val (todayBridgeRaw, _) = lookupDeltaAndMae(lagDays)
+                val todayBridgeDelta = if (lagDays > 0) {
+                    val bMax = 0.035 * sqrt(lagDays.toDouble())
+                    todayBridgeRaw.coerceIn(-bMax, bMax)
+                } else 0.0
+                val todayEstPrice = (curRetailGross + todayBridgeDelta).coerceIn(0.80, 3.50)
+
+                // Align forecast cards (+1, +2, +3, +5) to REAL calendar days from today
+                val effLiters = effectiveLitersFor(fillSelection, todayEstPrice)
+                val forecasts = listOf(1, 2, 3, 5).map { calDay ->
+                    val stepFromAnchor = calDay + lagDays
+                    val (rawFutureFromAnchor, rawMae) = lookupDeltaAndMae(stepFromAnchor)
+                    val maxBound = 0.035 * sqrt(stepFromAnchor.toDouble())
+                    val clampedFutureFromAnchor = rawFutureFromAnchor.coerceIn(-maxBound, maxBound)
+                    val predFromToday = clampedFutureFromAnchor - todayBridgeDelta
+                    val dynThreshold = max(0.004, rawMae * 1.15)
+                    val pct = (predFromToday / todayEstPrice) * 100.0
+                    val eurTank = predFromToday * effLiters
+                    val deltaLitersBudget = if (fillSelection.mode == FillInputMode.EUROS) {
+                        computeDeltaLitersForBudget(fillSelection.euros, todayEstPrice, predFromToday)
+                    } else 0.0
+                    val sig = when {
+                        predFromToday <= -dynThreshold -> ForecastSignal.WAIT
+                        predFromToday >= dynThreshold -> ForecastSignal.FILL_NOW
+                        else -> ForecastSignal.NEUTRAL
+                    }
+                    val lbl = when (calDay) {
+                        1 -> "Αύριο"
+                        2 -> "Μεθαύριο"
+                        3 -> "Σε 3 μέρες"
+                        else -> "Σε 5 μέρες"
+                    }
+                    val bestAccHorizon = bundle.horizons.keys.minByOrNull { abs(it - stepFromAnchor) } ?: 5
+                    HorizonForecast(
+                        horizonDays = calDay,
+                        label = lbl,
+                        deltaEurPerL = predFromToday,
+                        deltaPct = pct,
+                        deltaForTankEur = eurTank,
+                        deltaLitersForBudget = deltaLitersBudget,
+                        dirAccPct = bundle.horizons[bestAccHorizon]?.dirAccPct ?: 70.0,
+                        signal = sig,
+                        maeEurL = rawMae,
+                        thresholdEurL = dynThreshold
+                    )
+                }
+
+                // Build 30-day calendar-aligned chart:
+                // -24..0 = real calendar dates up to TODAY (solid history up to retailLastDate, dashed bridge for lag days)
+                // +1..+5 = real calendar dates 1..5 days AFTER TODAY
+                val shortFmt = DateTimeFormatter.ofPattern("dd/MM")
+                val chartPoints = mutableListOf<PriceChartPoint>()
+                for (offset in -24..0) {
+                    val dt = todayCalendarDate.plusDays(offset.toLong())
+                    val isAfterRetail = dt.isAfter(retailLastDate)
+                    if (!isAfterRetail) {
+                        val histPrice = retailRaw.floorEntry(dt)?.value ?: curRetailGross
+                        chartPoints.add(
+                            PriceChartPoint(
+                                dateIso = dt.toString(),
+                                shortLabel = dt.format(shortFmt),
+                                dayOffset = offset,
+                                priceEur = histPrice,
+                                isForecast = false,
+                                isDirectModel = true,
+                                bandHalfWidthEur = 0.0
+                            )
+                        )
+                    } else {
+                        val stepFromAnchor = ChronoUnit.DAYS.between(retailLastDate, dt).toInt().coerceAtLeast(1)
+                        val (rawD, rawM) = lookupDeltaAndMae(stepFromAnchor)
+                        val maxB = 0.035 * sqrt(stepFromAnchor.toDouble())
+                        val clampedD = rawD.coerceIn(-maxB, maxB)
+                        chartPoints.add(
+                            PriceChartPoint(
+                                dateIso = dt.toString(),
+                                shortLabel = dt.format(shortFmt),
+                                dayOffset = offset,
+                                priceEur = (curRetailGross + clampedD).coerceIn(0.80, 3.50),
+                                isForecast = true,
+                                isDirectModel = allHorizonPreds.containsKey(stepFromAnchor),
+                                bandHalfWidthEur = max(0.0015, rawM * 0.85)
+                            )
+                        )
                     }
                 }
-                val mae5 = anchorMaes[5] ?: 0.0116
 
-                val anchorDate = calDates[rIdx]
+                val hasDirect10d = allHorizonPreds.containsKey(5)
                 for (day in 1..5) {
-                    val exactDelta = anchorDeltas[day]
-                    val exactMae = anchorMaes[day]
-                    val interpDelta: Double
-                    val interpMae: Double
-                    if (exactDelta != null && exactMae != null) {
-                        interpDelta = exactDelta
-                        interpMae = exactMae
-                    } else {
-                        val lowEntry = anchorDeltas.floorEntry(day)
-                        val highEntry = anchorDeltas.ceilingEntry(day)
-                        if (lowEntry != null && highEntry != null && highEntry.key > lowEntry.key) {
-                            val frac = (day - lowEntry.key).toDouble() / (highEntry.key - lowEntry.key).toDouble()
-                            interpDelta = lowEntry.value + frac * (highEntry.value - lowEntry.value)
-                            val lowMae = anchorMaes[lowEntry.key] ?: 0.004
-                            val highMae = anchorMaes[highEntry.key] ?: lowMae
-                            interpMae = lowMae + frac * (highMae - lowMae)
-                        } else {
-                            interpDelta = lowEntry?.value ?: highEntry?.value ?: 0.0
-                            interpMae = anchorMaes[lowEntry?.key ?: highEntry?.key ?: 5] ?: mae5
-                        }
-                    }
-                    val fDate = anchorDate.plusDays(day.toLong())
-                    val isDirect = allHorizonPreds.containsKey(day)
+                    val stepFromAnchor = day + lagDays
+                    val (rawDelta, rawMae) = lookupDeltaAndMae(stepFromAnchor)
+                    val maxB = 0.035 * sqrt(stepFromAnchor.toDouble())
+                    val interpDelta = rawDelta.coerceIn(-maxB, maxB)
+                    val fDate = todayCalendarDate.plusDays(day.toLong())
                     chartPoints.add(
                         PriceChartPoint(
                             dateIso = fDate.toString(),
@@ -876,8 +958,8 @@ object ForecastEngine {
                             dayOffset = day,
                             priceEur = (curRetailGross + interpDelta).coerceIn(0.80, 3.50),
                             isForecast = true,
-                            isDirectModel = isDirect,
-                            bandHalfWidthEur = max(0.0015, interpMae * 0.85)
+                            isDirectModel = allHorizonPreds.containsKey(stepFromAnchor),
+                            bandHalfWidthEur = max(0.0015, rawMae * 0.85)
                         )
                     )
                 }

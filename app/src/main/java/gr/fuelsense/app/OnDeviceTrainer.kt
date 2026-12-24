@@ -206,7 +206,7 @@ object OnDeviceTrainer {
             val alphas = doubleArrayOf(15.0, 50.0, 150.0)
             val horizonsObj = JSONObject()
 
-            for (h in listOf(1, 2, 3, 5)) {
+            for (h in listOf(1, 2, 3, 5, 7)) {
                 val idxEnd = n - h
                 val total = idxEnd - validStart
                 if (total < 150) return@runCatching null

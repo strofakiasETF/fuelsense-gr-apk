@@ -71,13 +71,14 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
     val todayIdx = points.indexOfFirst { it.dayOffset == 0 }.takeIf { it >= 0 } ?: (points.size - 1)
     val todayPoint = points[todayIdx]
     val lastPoint = points.last()
+    val lastHistIdx = points.indexOfLast { !it.isForecast }.takeIf { it >= 0 } ?: todayIdx
     val isRetailToday = f.retailLagDays <= 0
-    val anchorShortTitle = if (isRetailToday) "ΣΗΜΕΡΑ" else "ΤΕΛ. Μ.Ο."
-    val anchorDividerLabel = if (isRetailToday) "ΣΗΜΕΡΑ" else "Μ.Ο. ${todayPoint.shortLabel}"
+    val anchorShortTitle = if (isRetailToday) "ΣΗΜΕΡΑ" else "ΣΗΜΕΡΑ (ΕΚΤ.)"
+    val anchorDividerLabel = "ΣΗΜΕΡΑ"
     val anchorDetailTitle = if (isRetailToday) {
         "ΣΗΜΕΡΑ (Μ.Ο. ΕΛΛΑΔΑΣ)"
     } else {
-        "ΤΕΛ. Μ.Ο. ΕΛΛΑΔΑΣ (-${f.retailLagDays}μ)"
+        "ΣΗΜΕΡΑ (ΕΚΤΙΜΗΣΗ · Μ.Ο. -${f.retailLagDays}μ)"
     }
 
     val historyPoints = points.filter { !it.isForecast }
@@ -126,7 +127,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         letterSpacing = 0.6.sp
                     )
                     Text(
-                        text = "25 ημ. ιστορικό · +5 ημ. πρόβλεψη",
+                        text = if (f.retailLagDays > 0) "25 ημ. ιστορικό · +5 ημ. από σήμερα (Μ.Ο. -${f.retailLagDays}μ)" else "25 ημ. ιστορικό · +5 ημ. πρόβλεψη",
                         color = ChartTextSecondary,
                         fontSize = 11.sp
                     )
@@ -344,14 +345,14 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 var rawMin = Double.POSITIVE_INFINITY
                 var rawMax = Double.NEGATIVE_INFINITY
                 for (p in points) {
-                    rawMin = min(rawMin, p.priceEur - p.bandHalfWidthEur * 0.45)
-                    rawMax = max(rawMax, p.priceEur + p.bandHalfWidthEur * 0.45)
+                    rawMin = min(rawMin, p.priceEur - p.bandHalfWidthEur)
+                    rawMax = max(rawMax, p.priceEur + p.bandHalfWidthEur)
                 }
-                val dataSpan = max(0.010, rawMax - rawMin)
-                val paddedMin = rawMin - dataSpan * 0.10
-                val paddedMax = rawMax + dataSpan * 0.12
+                val dataSpan = max(0.020, rawMax - rawMin)
+                val paddedMin = rawMin - dataSpan * 0.18
+                val paddedMax = rawMax + dataSpan * 0.20
                 val paddedSpan = paddedMax - paddedMin
-                val minRealisticSpan = 0.045
+                val minRealisticSpan = 0.150
                 val yMid = (paddedMin + paddedMax) / 2.0
                 val ySpan = max(minRealisticSpan, paddedSpan)
                 val yMin = if (paddedSpan < minRealisticSpan) yMid - ySpan * 0.48 else paddedMin
@@ -419,32 +420,32 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     todayTagPaint
                 )
 
-                // 4. Uncertainty confidence band polygon for forecast zone (todayIdx .. last)
-                if (todayIdx < points.size - 1) {
+                // 4. Uncertainty confidence band polygon for forecast zone (lastHistIdx .. last)
+                if (lastHistIdx < points.size - 1) {
                     val bandPath = Path()
                     val upperLine = Path()
                     val lowerLine = Path()
 
-                    val startX = xFor(todayIdx)
-                    val startY = yFor(points[todayIdx].priceEur)
+                    val startX = xFor(lastHistIdx)
+                    val startY = yFor(points[lastHistIdx].priceEur)
                     bandPath.moveTo(startX, startY)
                     upperLine.moveTo(startX, startY)
                     lowerLine.moveTo(startX, startY)
 
-                    for (i in (todayIdx + 1) until points.size) {
+                    for (i in (lastHistIdx + 1) until points.size) {
                         val px = xFor(i)
                         val pyHigh = yFor(points[i].priceEur + points[i].bandHalfWidthEur)
                         bandPath.lineTo(px, pyHigh)
                         upperLine.lineTo(px, pyHigh)
                     }
-                    for (i in (points.size - 1) downTo (todayIdx + 1)) {
+                    for (i in (points.size - 1) downTo (lastHistIdx + 1)) {
                         val px = xFor(i)
                         val pyLow = yFor(points[i].priceEur - points[i].bandHalfWidthEur)
                         bandPath.lineTo(px, pyLow)
                     }
                     bandPath.close()
 
-                    for (i in (todayIdx + 1) until points.size) {
+                    for (i in (lastHistIdx + 1) until points.size) {
                         val px = xFor(i)
                         val pyLow = yFor(points[i].priceEur - points[i].bandHalfWidthEur)
                         lowerLine.lineTo(px, pyLow)
@@ -487,11 +488,11 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     return p
                 }
 
-                // 5. Historical 20-day line + soft gradient fill
-                val histPath = buildSmoothPath(0, todayIdx)
+                // 5. Historical line up to last real M.O. + soft gradient fill
+                val histPath = buildSmoothPath(0, lastHistIdx)
                 val histFillPath = Path().apply {
                     addPath(histPath)
-                    lineTo(xFor(todayIdx), plotBottom)
+                    lineTo(xFor(lastHistIdx), plotBottom)
                     lineTo(xFor(0), plotBottom)
                     close()
                 }
@@ -516,9 +517,9 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     )
                 )
 
-                // 6. Forecast 10-day dashed line
-                if (todayIdx < points.size - 1) {
-                    val fcPath = buildSmoothPath(todayIdx, points.size - 1)
+                // 6. Forecast dashed line (from last real M.O. through TODAY to +5d)
+                if (lastHistIdx < points.size - 1) {
+                    val fcPath = buildSmoothPath(lastHistIdx, points.size - 1)
                     drawPath(
                         path = fcPath,
                         color = forecastColor,

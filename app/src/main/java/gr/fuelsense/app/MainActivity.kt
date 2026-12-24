@@ -305,14 +305,6 @@ fun FuelSenseApp(
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AccentBlue.copy(alpha = 0.16f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("v2.15.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
-                                }
                             }
                             Text(
                                 text = "@strofakias",
@@ -560,7 +552,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.15.0",
+            versionLabel = "v2.18.0",
             onDismiss = { showInfoDialog = false }
         )
     }

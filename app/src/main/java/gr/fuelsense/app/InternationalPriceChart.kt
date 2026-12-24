@@ -357,7 +357,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 val plotH = max(1f, plotBottom - plotTop)
 
                 val minDataSpan = if (isRbob) 0.010 else 1.5
-                val minRealisticSpan = if (isRbob) 0.060 else 6.0
+                val minRealisticSpan = if (isRbob) 0.100 else 10.0
                 val dataSpan = max(minDataSpan, maxVal - minVal)
                 val paddedMin = minVal - dataSpan * 0.15
                 val paddedMax = maxVal + dataSpan * 0.15
