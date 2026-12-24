@@ -975,8 +975,8 @@ private fun ForecastGlassCard(
 
 private fun formatStationAddress(raw: String): String {
     val cleaned = raw.trim()
-        .replace(Regex("([Α-Ωα-ω])\?"), "$1'")
-        .replace(Regex("\s+"), " ")
+        .replace(Regex("""([Α-Ωα-ω])\?"""), "$1'")
+        .replace(Regex("""\s+"""), " ")
     if (cleaned.isBlank()) return ""
     val letters = cleaned.filter { it.isLetter() }
     val isMostlyUpper = letters.isNotEmpty() && letters.count { it.isUpperCase() } >= (letters.length * 0.75)
