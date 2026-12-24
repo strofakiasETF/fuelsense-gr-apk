@@ -383,7 +383,8 @@ object ForecastEngine {
      */
     fun rescaleForFillSelection(
         existing: MarketForecastResult,
-        selection: FillSelection
+        selection: FillSelection,
+        cheapestStationPriceEur: Double? = null
     ): MarketForecastResult {
         if (existing.error != null || existing.horizons.isEmpty()) {
             return existing.copy(
@@ -408,7 +409,9 @@ object ForecastEngine {
             horizons = updatedHorizons,
             fillSelection = selection,
             refPriceEur = existing.latestRetailAvgEur,
-            confidenceLevel = existing.confidenceLevel
+            confidenceLevel = existing.confidenceLevel,
+            cheapestStationPriceEur = cheapestStationPriceEur,
+            retailLagDays = existing.retailLagDays
         )
         return existing.copy(
             tankLiters = selection.liters,
@@ -437,13 +440,14 @@ object ForecastEngine {
         horizons: List<HorizonForecast>,
         fillSelection: FillSelection,
         refPriceEur: Double,
-        confidenceLevel: ConfidenceLevel
+        confidenceLevel: ConfidenceLevel,
+        cheapestStationPriceEur: Double? = null,
+        retailLagDays: Int = 0
     ): HeadlineDecision {
         val f2 = horizons.firstOrNull { it.horizonDays == 2 }
         val f3 = horizons.firstOrNull { it.horizonDays == 3 }
         val refDelta = when {
             f2 != null && f3 != null -> {
-                // Pick the horizon with stronger signal-to-threshold ratio
                 val ratio2 = abs(f2.deltaEurPerL) / max(f2.thresholdEurL, 0.001)
                 val ratio3 = abs(f3.deltaEurPerL) / max(f3.thresholdEurL, 0.001)
                 if (ratio3 > ratio2) f3 else f2
@@ -451,21 +455,35 @@ object ForecastEngine {
             else -> f2 ?: f3 ?: horizons.first()
         }
 
-        // Check if +2d and +3d strongly disagree in direction
         val horizonsConflict = f2 != null && f3 != null &&
             ((f2.deltaEurPerL > 0.002 && f3.deltaEurPerL < -0.002) ||
                 (f2.deltaEurPerL < -0.002 && f3.deltaEurPerL > 0.002))
 
-        // Require both per-liter MAE threshold AND meaningful savings
         val effLiters = effectiveLitersFor(fillSelection, refPriceEur)
+        val lagMultiplier = if (retailLagDays >= 2) 1.25 else 1.0
+        val effectiveThreshold = max(0.004, refDelta.thresholdEurL * lagMultiplier)
         val minTankGainEur = max(0.15, min(0.25, effLiters * 0.0085))
         val gainEur = abs(refDelta.deltaForTankEur)
         val gainLiters = abs(refDelta.deltaLitersForBudget)
-        val exceedsThreshold = abs(refDelta.deltaEurPerL) >= refDelta.thresholdEurL && gainEur >= minTankGainEur
+
+        // Station-aware adjustment (#1): compare expected market drop against discount already captured
+        // by the user's cheapest station relative to the national average.
+        val stationDiscountEurL = if (cheapestStationPriceEur != null && cheapestStationPriceEur in 0.80..3.50 && refPriceEur > 0.50) {
+            (refPriceEur - cheapestStationPriceEur).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val isPredictedDrop = refDelta.deltaEurPerL < 0.0
+        val waitAlreadyBeatenByStation = isPredictedDrop &&
+            stationDiscountEurL >= 0.030 &&
+            abs(refDelta.deltaEurPerL) < (stationDiscountEurL * 0.65)
+
+        val exceedsThreshold = abs(refDelta.deltaEurPerL) >= effectiveThreshold && gainEur >= minTankGainEur
 
         val overall = when {
-            horizonsConflict && abs(refDelta.deltaEurPerL) < refDelta.thresholdEurL * 1.6 -> ForecastSignal.NEUTRAL
-            confidenceLevel == ConfidenceLevel.LOW && abs(refDelta.deltaEurPerL) < refDelta.thresholdEurL * 1.5 -> ForecastSignal.NEUTRAL
+            horizonsConflict && abs(refDelta.deltaEurPerL) < effectiveThreshold * 1.6 -> ForecastSignal.NEUTRAL
+            confidenceLevel == ConfidenceLevel.LOW && abs(refDelta.deltaEurPerL) < effectiveThreshold * 1.5 -> ForecastSignal.NEUTRAL
+            waitAlreadyBeatenByStation -> ForecastSignal.NEUTRAL
             !exceedsThreshold -> ForecastSignal.NEUTRAL
             refDelta.deltaEurPerL < 0.0 -> ForecastSignal.WAIT
             else -> ForecastSignal.FILL_NOW
@@ -473,7 +491,9 @@ object ForecastEngine {
 
         val isEurosMode = fillSelection.mode == FillInputMode.EUROS
         val (headline, subline) = when (overall) {
-            ForecastSignal.WAIT -> "ΠΕΡΙΜΕΝΕ ${refDelta.horizonDays} ΜΕΡΕΣ" to if (isEurosMode) {
+            ForecastSignal.WAIT -> {
+                val actionTitle = if (refDelta.horizonDays == 1) "ΒΑΛΕ ΑΥΡΙΟ" else "ΒΑΛΕ ΣΕ ${refDelta.horizonDays} ΜΕΡΕΣ"
+                actionTitle to if (isEurosMode) {
                 String.format(
                     Locale.US,
                     "Αναμενόμενη πτώση %.2f%% — παίρνεις +%.2fL παραπάνω (~%.2f€) στα %d€",
@@ -482,6 +502,7 @@ object ForecastEngine {
             } else {
                 "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
             }
+                        }
             ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to if (isEurosMode) {
                 String.format(
                     Locale.US,
@@ -493,20 +514,26 @@ object ForecastEngine {
             }
             ForecastSignal.NEUTRAL -> {
                 val reason = when {
+                    waitAlreadyBeatenByStation -> String.format(
+                        Locale.US,
+                        "Το φθηνότερο πρατήριό σου είναι ήδη %.3f€/L κάτω από τον Μ.Ο. — συμφέρει να βάλεις τώρα",
+                        stationDiscountEurL
+                    )
                     horizonsConflict -> "Μικτά σήματα (+2μ/+3μ διαφωνούν) — βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
                     confidenceLevel == ConfidenceLevel.LOW -> "Χαμηλή βεβαιότητα αγοράς — προτίμησε απλώς το φθηνότερο πρατήριο"
-                    else -> "Μικρή μεταβολή (<${String.format(Locale.US, "%.3f", refDelta.thresholdEurL)} €/L ή <${String.format(Locale.US, "%.2f", minTankGainEur)}€) — βάλε στο φθηνότερο πρατήριο"
+                    else -> "Μικρή μεταβολή (<${String.format(Locale.US, "%.3f", effectiveThreshold)} €/L ή <${String.format(Locale.US, "%.2f", minTankGainEur)}€) — βάλε στο φθηνότερο πρατήριο"
                 }
                 "ΣΤΑΘΕΡΕΣ ΤΙΜΕΣ" to reason
             }
         }
-        return HeadlineDecision(overall, headline, subline, gainEur, gainLiters, refDelta.thresholdEurL)
+        return HeadlineDecision(overall, headline, subline, gainEur, gainLiters, effectiveThreshold)
     }
 
     suspend fun computeMarketForecast(
         context: Context,
         fillSelection: FillSelection,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        cheapestStationPriceEur: Double? = null
     ): MarketForecastResult =
         withContext(Dispatchers.IO) {
             // Serve 15-min memory cache when not force-refreshing
@@ -514,7 +541,7 @@ object ForecastEngine {
             if (!forceRefresh && cached != null && cached.error == null &&
                 (System.currentTimeMillis() - lastCachedAtMs) < MEMORY_CACHE_TTL_MS
             ) {
-                return@withContext rescaleForFillSelection(cached, fillSelection)
+                return@withContext rescaleForFillSelection(cached, fillSelection, cheapestStationPriceEur)
             }
 
             try {
@@ -923,7 +950,9 @@ object ForecastEngine {
                     horizons = forecasts,
                     fillSelection = fillSelection,
                     refPriceEur = curRetailGross,
-                    confidenceLevel = confidenceLevel
+                    confidenceLevel = confidenceLevel,
+                    cheapestStationPriceEur = cheapestStationPriceEur,
+                    retailLagDays = retailLagDays
                 )
 
                 // 4. Live Scorecard: record today & evaluate past stored forecasts against latest retailRaw
