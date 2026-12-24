@@ -126,7 +126,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         letterSpacing = 0.6.sp
                     )
                     Text(
-                        text = "20 ημ. ιστορικό · +10 ημ. πρόβλεψη",
+                        text = "25 ημ. ιστορικό · +5 ημ. πρόβλεψη",
                         color = ChartTextSecondary,
                         fontSize = 11.sp
                     )
@@ -156,7 +156,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = String.format(Locale.US, "+10μ: %+.2f%%", delta10dPct),
+                            text = String.format(Locale.US, "+5μ: %+.2f%%", delta10dPct),
                             color = tagColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -238,7 +238,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatMiniColumn(
-                            label = "ΧΑΜΗΛΟ 20ΗΜ",
+                            label = "ΧΑΜΗΛΟ 25ΗΜ",
                             value = String.format(Locale.US, "%.3f€", histMin),
                             valueColor = ChartGreen
                         )
@@ -248,12 +248,12 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                             valueColor = ChartTextPrimary
                         )
                         StatMiniColumn(
-                            label = "ΥΨΗΛΟ 20ΗΜ",
+                            label = "ΥΨΗΛΟ 25ΗΜ",
                             value = String.format(Locale.US, "%.3f€", histMax),
                             valueColor = ChartRed
                         )
                         StatMiniColumn(
-                            label = "ΣΤΟΧΟΣ +10Μ",
+                            label = "ΣΤΟΧΟΣ +5Μ",
                             value = String.format(Locale.US, "%.3f€", lastPoint.priceEur),
                             valueColor = forecastColor,
                             alignEnd = true
@@ -344,8 +344,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 var rawMin = Double.POSITIVE_INFINITY
                 var rawMax = Double.NEGATIVE_INFINITY
                 for (p in points) {
-                    rawMin = min(rawMin, p.priceEur - p.bandHalfWidthEur)
-                    rawMax = max(rawMax, p.priceEur + p.bandHalfWidthEur)
+                    rawMin = min(rawMin, p.priceEur - p.bandHalfWidthEur * 0.45)
+                    rawMax = max(rawMax, p.priceEur + p.bandHalfWidthEur * 0.45)
                 }
                 val dataSpan = max(0.010, rawMax - rawMin)
                 val paddedMin = rawMin - dataSpan * 0.10
@@ -454,8 +454,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         path = bandPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                forecastColor.copy(alpha = 0.22f),
-                                forecastColor.copy(alpha = 0.06f)
+                                forecastColor.copy(alpha = 0.14f),
+                                forecastColor.copy(alpha = 0.03f)
                             ),
                             startY = plotTop,
                             endY = plotBottom
@@ -465,8 +465,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         width = 0.9.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f), 0f)
                     )
-                    drawPath(path = upperLine, color = forecastColor.copy(alpha = 0.35f), style = boundStroke)
-                    drawPath(path = lowerLine, color = forecastColor.copy(alpha = 0.35f), style = boundStroke)
+                    drawPath(path = upperLine, color = forecastColor.copy(alpha = 0.24f), style = boundStroke)
+                    drawPath(path = lowerLine, color = forecastColor.copy(alpha = 0.24f), style = boundStroke)
                 }
 
                 // Helper for smooth cubic Bezier curve through a point range
@@ -537,10 +537,10 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 drawCircle(color = ChartHistoryBlue, radius = 4.dp.toPx(), center = todayCenter)
                 drawCircle(color = theme.chartDotCore, radius = 1.8.dp.toPx(), center = todayCenter)
 
-                val day5Idx = points.indexOfFirst { it.dayOffset == 5 }
-                if (day5Idx > 0) {
-                    val c5 = Offset(xFor(day5Idx), yFor(points[day5Idx].priceEur))
-                    drawCircle(color = forecastColor, radius = 3.2.dp.toPx(), center = c5)
+                val day3Idx = points.indexOfFirst { it.dayOffset == 3 }
+                if (day3Idx > 0) {
+                    val c3 = Offset(xFor(day3Idx), yFor(points[day3Idx].priceEur))
+                    drawCircle(color = forecastColor, radius = 3.0.dp.toPx(), center = c3)
                 }
 
                 val lastIdx = points.size - 1
@@ -582,7 +582,6 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     0,
                     (todayIdx / 2).coerceIn(1, max(1, todayIdx - 1)),
                     todayIdx,
-                    points.indexOfFirst { it.dayOffset == 5 }.takeIf { it > 0 } ?: ((todayIdx + lastIdx) / 2),
                     lastIdx
                 ).distinct()
 
@@ -592,7 +591,6 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     val lbl = when (pt.dayOffset) {
                         0 -> pt.shortLabel
                         5 -> "+5μ"
-                        10 -> "+10μ"
                         else -> pt.shortLabel
                     }
                     val tx = xFor(ti).coerceIn(plotLeft + 14.dp.toPx(), plotRight - 14.dp.toPx())
@@ -612,23 +610,19 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LegendDotItem(color = ChartHistoryBlue, label = "20ημ ιστορικό")
-                    LegendDotItem(color = forecastColor, label = "+10ημ πρόβλεψη")
-                    LegendDotItem(color = forecastColor.copy(alpha = 0.45f), label = "Ζώνη ±MAE")
+                    LegendDotItem(color = ChartHistoryBlue, label = "25ημ ιστορικό")
+                    LegendDotItem(color = forecastColor, label = "+5ημ πρόβλεψη")
+                    LegendDotItem(color = forecastColor.copy(alpha = 0.35f), label = "Εύρος ±0.85 MAE")
                 }
             }
 
             // Bottom helper & transparency note
-            val modelHorizonNote = if (f.hasDirect10dModel) {
-                "Άμεσο μοντέλο ${f.modelVersionLabel} έως +10μ · Σύρε ή πάτα στο γράφημα για ημερήσιες τιμές."
-            } else {
-                "Ορίζοντες +1..+5μ από μοντέλο ${f.modelVersionLabel}, +6..+10μ αποσβενόμενη προέκταση · Σύρε στο γράφημα για τιμές."
-            }
+val modelHorizonNote = "Άμεσο μοντέλο ${f.modelVersionLabel} έως +5μ · Σύρε ή πάτα στο γράφημα για ημερήσιες τιμές."
             Text(
                 text = if (isEurosMode) {
                     String.format(
                         Locale.US,
-                        "Εκτίμηση 10ημέρου: %+.2fL στα %d€ · %s",
+                        "Εκτίμηση 5ημέρου: %+.2fL στα %d€ · %s",
                         delta10dLiters,
                         f.fillBudgetEur.toInt(),
                         modelHorizonNote
@@ -636,7 +630,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 } else {
                     String.format(
                         Locale.US,
-                        "Εκτίμηση 10ημέρου: %+.2f€ στα %dL · %s",
+                        "Εκτίμηση 5ημέρου: %+.2f€ στα %dL · %s",
                         delta10dTank,
                         f.tankLiters.toInt(),
                         modelHorizonNote

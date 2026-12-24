@@ -307,7 +307,7 @@ fun FuelSenseApp(
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.12.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.13.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -554,7 +554,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.12.0",
+            versionLabel = "v2.13.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -604,7 +604,7 @@ private fun FillAmountBar(
 ) {
     val theme = LocalFuelSenseTheme.current
     val literOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0)
-    val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 120.0)
+    val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 100.0, 120.0)
     val chipCorner = if (theme.isBentoLayout) 11.dp else 9.dp
     val isLitersMode = selection.mode == FillInputMode.LITERS
     val isEurosMode = selection.mode == FillInputMode.EUROS
@@ -667,7 +667,7 @@ private fun FillAmountBar(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 euroOptions.forEach { euros ->
@@ -691,7 +691,7 @@ private fun FillAmountBar(
                             Text(
                                 text = "${euros.toInt()}€",
                                 color = if (active) AccentBlue else TextSecondary,
-                                fontSize = if (isThreeDigit) 8.5.sp else 9.5.sp,
+                                fontSize = if (isThreeDigit) 9.sp else 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false

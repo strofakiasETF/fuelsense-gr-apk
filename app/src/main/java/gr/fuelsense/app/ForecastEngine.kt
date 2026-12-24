@@ -20,7 +20,6 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sqrt
 
 object ForecastEngine {
@@ -788,10 +787,10 @@ object ForecastEngine {
                 }
                 val forecasts = allForecasts.filter { it.horizonDays in listOf(1, 2, 3, 5) }
 
-                // Build 20-day actual history (-19..0) + 10-day future forecast (+1..+10) for the chart
+                // Build 25-day actual history (-24..0) + 5-day future forecast (+1..+5) = 30 days total
                 val shortFmt = DateTimeFormatter.ofPattern("dd/MM")
                 val chartPoints = mutableListOf<PriceChartPoint>()
-                for (offset in -19..0) {
+                for (offset in -24..0) {
                     val idx = (rIdx + offset).coerceIn(0, n - 1)
                     val dt = calDates[idx]
                     chartPoints.add(
@@ -807,34 +806,19 @@ object ForecastEngine {
                     )
                 }
 
-                val hasDirect10d = allHorizonPreds.containsKey(10)
+                val hasDirect10d = allHorizonPreds.containsKey(5)
                 val anchorDeltas = TreeMap<Int, Double>().apply { put(0, 0.0) }
                 val anchorMaes = TreeMap<Int, Double>().apply { put(0, 0.0) }
                 allHorizonPreds.forEach { (hDay, pair) ->
-                    anchorDeltas[hDay] = pair.first
-                    anchorMaes[hDay] = pair.second
-                }
-
-                // If loaded model (e.g. v5 fallback) ends at +5d, apply exponentially damped extrapolation for +6..+10
-                val d3 = anchorDeltas[3] ?: 0.0
-                val d5 = anchorDeltas[5] ?: d3
-                val mae5 = anchorMaes[5] ?: 0.0116
-                if (!hasDirect10d) {
-                    val slope35 = (d5 - d3) / 2.0
-                    var runningDelta = d5
-                    for (day in 6..10) {
-                        val dampedStep = slope35 * 0.72.pow(day - 5)
-                        runningDelta = (runningDelta + dampedStep).coerceIn(
-                            -0.035 * sqrt(day.toDouble()),
-                            0.035 * sqrt(day.toDouble())
-                        )
-                        anchorDeltas[day] = runningDelta
-                        anchorMaes[day] = mae5 * sqrt(day.toDouble() / 5.0) * 1.12
+                    if (hDay <= 5) {
+                        anchorDeltas[hDay] = pair.first
+                        anchorMaes[hDay] = pair.second
                     }
                 }
+                val mae5 = anchorMaes[5] ?: 0.0116
 
                 val anchorDate = calDates[rIdx]
-                for (day in 1..10) {
+                for (day in 1..5) {
                     val exactDelta = anchorDeltas[day]
                     val exactMae = anchorMaes[day]
                     val interpDelta: Double
@@ -866,7 +850,7 @@ object ForecastEngine {
                             priceEur = (curRetailGross + interpDelta).coerceIn(0.80, 3.50),
                             isForecast = true,
                             isDirectModel = isDirect,
-                            bandHalfWidthEur = max(0.002, interpMae * 1.15)
+                            bandHalfWidthEur = max(0.0015, interpMae * 0.85)
                         )
                     )
                 }
