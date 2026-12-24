@@ -53,20 +53,20 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val ChartGlassBg = Color(0xCC1B2338)
-private val ChartGlassBorder = Color(0x33FFFFFF)
-private val ChartTextPrimary = Color(0xFFF1F5F9)
-private val ChartTextSecondary = Color(0xFF94A3B8)
-private val ChartHistoryBlue = Color(0xFF60A5FA)
-private val ChartGreen = Color(0xFF34D399)
-private val ChartAmber = Color(0xFFF59E0B)
-private val ChartRed = Color(0xFFF87171)
-private val ChartPurple = Color(0xFFA78BFA)
-
 @Composable
 fun PriceForecastChartCard(f: MarketForecastResult) {
     val points = f.chartPoints
     if (points.size < 20) return
+    val theme = LocalFuelSenseTheme.current
+    val ChartGlassBg = theme.cardBg
+    val ChartGlassBorder = theme.cardBorder
+    val ChartTextPrimary = theme.textPrimary
+    val ChartTextSecondary = theme.textSecondary
+    val ChartHistoryBlue = theme.accentPrimary
+    val ChartGreen = theme.accentGreen
+    val ChartAmber = theme.accentAmber
+    val ChartRed = theme.accentRed
+    val ChartPurple = theme.accentPurple
 
     val todayIdx = points.indexOfFirst { it.dayOffset == 0 }.takeIf { it >= 0 } ?: (points.size - 1)
     val todayPoint = points[todayIdx]
@@ -99,7 +99,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(theme.cardCornerDp.dp),
         color = ChartGlassBg,
         border = BorderStroke(1.dp, ChartGlassBorder)
     ) {
@@ -165,8 +165,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0x550B1020),
-                border = BorderStroke(1.dp, Color(0x22FFFFFF))
+                color = theme.innerSurface,
+                border = BorderStroke(1.dp, theme.innerBorder)
             ) {
                 if (activePoint != null) {
                     val diffVsToday = activePoint.priceEur - todayPoint.priceEur
@@ -253,7 +253,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
 
             // Main Canvas Chart
             val density = LocalDensity.current
-            val yLabelPaint = remember(density) {
+            val yLabelPaint = remember(density, theme) {
                 Paint().apply {
                     isAntiAlias = true
                     color = ChartTextSecondary.toArgb()
@@ -261,7 +261,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 }
             }
-            val xLabelPaint = remember(density) {
+            val xLabelPaint = remember(density, theme) {
                 Paint().apply {
                     isAntiAlias = true
                     color = ChartTextSecondary.toArgb()
@@ -269,7 +269,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     textAlign = Paint.Align.CENTER
                 }
             }
-            val todayTagPaint = remember(density) {
+            val todayTagPaint = remember(density, theme) {
                 Paint().apply {
                     isAntiAlias = true
                     color = ChartHistoryBlue.toArgb()
@@ -379,7 +379,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     val yVal = yMin + (1.0 - frac.toDouble()) * ySpan
                     val yPx = plotTop + frac * plotH
                     drawLine(
-                        color = Color(0x1EFFFFFF),
+                        color = theme.chartGridLine,
                         start = Offset(plotLeft, yPx),
                         end = Offset(plotRight, yPx),
                         strokeWidth = 1.dp.toPx(),
@@ -524,7 +524,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 val todayCenter = Offset(todayX, yFor(todayPoint.priceEur))
                 drawCircle(color = ChartHistoryBlue.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = todayCenter)
                 drawCircle(color = ChartHistoryBlue, radius = 4.dp.toPx(), center = todayCenter)
-                drawCircle(color = Color.White, radius = 1.8.dp.toPx(), center = todayCenter)
+                drawCircle(color = theme.chartDotCore, radius = 1.8.dp.toPx(), center = todayCenter)
 
                 val day5Idx = points.indexOfFirst { it.dayOffset == 5 }
                 if (day5Idx > 0) {
@@ -536,7 +536,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 val lastCenter = Offset(xFor(lastIdx), yFor(lastPoint.priceEur))
                 drawCircle(color = forecastColor.copy(alpha = 0.28f), radius = 6.5.dp.toPx(), center = lastCenter)
                 drawCircle(color = forecastColor, radius = 3.8.dp.toPx(), center = lastCenter)
-                drawCircle(color = Color.White, radius = 1.6.dp.toPx(), center = lastCenter)
+                drawCircle(color = theme.chartDotCore, radius = 1.6.dp.toPx(), center = lastCenter)
 
                 // Floating end price label at +10d (when not actively inspecting)
                 if (selectedIdx == null) {
@@ -556,14 +556,14 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     val sy = yFor(sp.priceEur)
                     val selCol = if (sp.isForecast) forecastColor else ChartHistoryBlue
                     drawLine(
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = theme.chartCrosshair,
                         start = Offset(sx, plotTop),
                         end = Offset(sx, plotBottom),
                         strokeWidth = 1.1.dp.toPx()
                     )
                     drawCircle(color = selCol.copy(alpha = 0.30f), radius = 9.dp.toPx(), center = Offset(sx, sy))
                     drawCircle(color = selCol, radius = 4.8.dp.toPx(), center = Offset(sx, sy))
-                    drawCircle(color = Color.White, radius = 2.2.dp.toPx(), center = Offset(sx, sy))
+                    drawCircle(color = theme.chartDotCore, radius = 2.2.dp.toPx(), center = Offset(sx, sy))
                 }
 
                 // 9. X-Axis date ticks (-19, -10, 0, +5, +10)
@@ -636,10 +636,11 @@ private fun StatMiniColumn(
     valueColor: Color,
     alignEnd: Boolean = false
 ) {
+    val theme = LocalFuelSenseTheme.current
     Column(horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
         Text(
             text = label,
-            color = ChartTextSecondary,
+            color = theme.textSecondary,
             fontSize = 9.sp,
             fontWeight = FontWeight.Medium
         )
@@ -654,6 +655,7 @@ private fun StatMiniColumn(
 
 @Composable
 private fun LegendDotItem(color: Color, label: String) {
+    val theme = LocalFuelSenseTheme.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
@@ -664,7 +666,7 @@ private fun LegendDotItem(color: Color, label: String) {
         Spacer(Modifier.width(5.dp))
         Text(
             text = label,
-            color = ChartTextSecondary,
+            color = theme.textSecondary,
             fontSize = 10.sp
         )
     }

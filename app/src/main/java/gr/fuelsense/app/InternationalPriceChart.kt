@@ -50,15 +50,6 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private val IntlGlassBg = Color(0xCC1B2338)
-private val IntlGlassBorder = Color(0x33FFFFFF)
-private val IntlTextPrimary = Color(0xFFF1F5F9)
-private val IntlTextSecondary = Color(0xFF94A3B8)
-private val IntlLineCyan = Color(0xFF38BDF8)
-private val IntlGreen = Color(0xFF34D399)
-private val IntlAmber = Color(0xFFF59E0B)
-private val IntlRed = Color(0xFFF87171)
-
 private enum class IntlChartMode {
     RBOB_EUR_L,
     BRENT_USD_BBL
@@ -68,6 +59,15 @@ private enum class IntlChartMode {
 fun InternationalPriceChartCard(f: MarketForecastResult) {
     val points = f.internationalPoints30d
     if (points.size < 5) return
+    val theme = LocalFuelSenseTheme.current
+    val IntlGlassBg = theme.cardBg
+    val IntlGlassBorder = theme.cardBorder
+    val IntlTextPrimary = theme.textPrimary
+    val IntlTextSecondary = theme.textSecondary
+    val IntlLineCyan = theme.accentCyan
+    val IntlGreen = theme.accentGreen
+    val IntlAmber = theme.accentAmber
+    val IntlRed = theme.accentRed
 
     var mode by remember { mutableStateOf(IntlChartMode.RBOB_EUR_L) }
     var selectedIdx by remember(points, mode) { mutableStateOf<Int?>(null) }
@@ -101,7 +101,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(theme.cardCornerDp.dp),
         color = IntlGlassBg,
         border = BorderStroke(1.dp, IntlGlassBorder)
     ) {
@@ -140,7 +140,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x33111827))
+                        .background(theme.innerSurface)
                         .padding(2.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -180,7 +180,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x33111827))
+                        .background(theme.innerSurface)
                         .clickable { selectedIdx = null }
                 ) {
                     Row(
@@ -247,7 +247,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x28111827))
+                        .background(theme.innerSurface)
                 ) {
                     Row(
                         modifier = Modifier
@@ -302,7 +302,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
             val topPadPx = with(density) { 10.dp.toPx() }
             val bottomPadPx = with(density) { 20.dp.toPx() }
 
-            val yLabelPaint = remember(density) {
+            val yLabelPaint = remember(density, theme) {
                 Paint().apply {
                     color = IntlTextSecondary.toArgb()
                     textSize = with(density) { 9.5.sp.toPx() }
@@ -311,7 +311,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 }
             }
-            val xLabelPaint = remember(density) {
+            val xLabelPaint = remember(density, theme) {
                 Paint().apply {
                     color = IntlTextSecondary.toArgb()
                     textSize = with(density) { 9.5.sp.toPx() }
@@ -383,7 +383,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     val y = plotBottom - frac * plotH
                     val priceVal = yMin + frac * ySpan
                     drawLine(
-                        color = Color(0x22FFFFFF),
+                        color = theme.chartGridLine,
                         start = Offset(plotLeft, y),
                         end = Offset(plotRight, y),
                         strokeWidth = 1.dp.toPx(),
@@ -459,19 +459,19 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     val sx = xFor(selIdx)
                     val sy = yFor(valueOf(points[selIdx]))
                     drawLine(
-                        color = Color(0x99FFFFFF),
+                        color = theme.chartCrosshair,
                         start = Offset(sx, plotTop),
                         end = Offset(sx, plotBottom),
                         strokeWidth = 1.dp.toPx()
                     )
                     drawCircle(color = lineColor.copy(alpha = 0.28f), radius = 8.dp.toPx(), center = Offset(sx, sy))
-                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(sx, sy))
+                    drawCircle(color = theme.chartDotCore, radius = 4.dp.toPx(), center = Offset(sx, sy))
                     drawCircle(color = lineColor, radius = 2.5.dp.toPx(), center = Offset(sx, sy))
                 } else {
                     val lx = xFor(points.lastIndex)
                     val ly = yFor(lastVal)
                     drawCircle(color = lineColor.copy(alpha = 0.26f), radius = 6.dp.toPx(), center = Offset(lx, ly))
-                    drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = Offset(lx, ly))
+                    drawCircle(color = theme.chartDotCore, radius = 3.2.dp.toPx(), center = Offset(lx, ly))
                     drawCircle(color = lineColor, radius = 2.dp.toPx(), center = Offset(lx, ly))
                 }
 
@@ -523,16 +523,17 @@ private fun IntlToggleChip(
     activeColor: Color,
     onClick: () -> Unit
 ) {
+    val theme = LocalFuelSenseTheme.current
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) activeColor.copy(alpha = 0.22f) else Color.Transparent)
+            .background(if (selected) activeColor.copy(alpha = 0.20f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) activeColor else IntlTextSecondary,
+            color = if (selected) activeColor else theme.textSecondary,
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
@@ -546,10 +547,11 @@ private fun IntlMiniStat(
     color: Color,
     alignEnd: Boolean = false
 ) {
+    val theme = LocalFuelSenseTheme.current
     Column(horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
         Text(
             text = label,
-            color = IntlTextSecondary,
+            color = theme.textSecondary,
             fontSize = 8.5.sp,
             fontWeight = FontWeight.Medium
         )

@@ -2,6 +2,7 @@ package gr.fuelsense.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -58,41 +63,92 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val BgDarkTop = Color(0xFF0B1020)
-private val BgDarkBottom = Color(0xFF12182B)
-private val GlassCard = Color(0xCC1B2338)
-private val GlassBorder = Color(0x33FFFFFF)
-private val AccentGreen = Color(0xFF34D399)
-private val AccentAmber = Color(0xFFF59E0B)
-private val AccentRed = Color(0xFFF87171)
-private val AccentBlue = Color(0xFF60A5FA)
-private val AccentPurple = Color(0xFFA78BFA)
-private val TextPrimary = Color(0xFFF1F5F9)
-private val TextSecondary = Color(0xFF94A3B8)
+private val GlassCard: Color @Composable get() = LocalFuelSenseTheme.current.cardBg
+private val GlassBorder: Color @Composable get() = LocalFuelSenseTheme.current.cardBorder
+private val AccentGreen: Color @Composable get() = LocalFuelSenseTheme.current.accentGreen
+private val AccentAmber: Color @Composable get() = LocalFuelSenseTheme.current.accentAmber
+private val AccentRed: Color @Composable get() = LocalFuelSenseTheme.current.accentRed
+private val AccentBlue: Color @Composable get() = LocalFuelSenseTheme.current.accentPrimary
+private val AccentPurple: Color @Composable get() = LocalFuelSenseTheme.current.accentPurple
+private val TextPrimary: Color @Composable get() = LocalFuelSenseTheme.current.textPrimary
+private val TextSecondary: Color @Composable get() = LocalFuelSenseTheme.current.textSecondary
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = BgDarkTop,
-                    surface = GlassCard,
-                    primary = AccentBlue,
-                    onBackground = TextPrimary,
-                    onSurface = TextPrimary
-                )
-            ) {
-                FuelSenseApp()
-            }
+            FuelSenseThemedRoot()
         }
     }
 }
 
 @Composable
-fun FuelSenseApp() {
+private fun FuelSenseThemedRoot() {
+    val context = LocalContext.current
+    var themeId by remember { mutableStateOf(ThemeStore.loadThemeId(context)) }
+    val theme = FuelSenseThemes.paletteFor(themeId)
+
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window
+        if (window != null) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = theme.bgTop.toArgb()
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = theme.bgBottom.toArgb()
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = theme.isLight
+            controller.isAppearanceLightNavigationBars = theme.isLight
+        }
+    }
+
+    val colorScheme = if (theme.isLight) {
+        lightColorScheme(
+            primary = theme.accentPrimary,
+            onPrimary = theme.onAccent,
+            background = theme.bgTop,
+            onBackground = theme.textPrimary,
+            surface = theme.dialogBg,
+            onSurface = theme.textPrimary,
+            surfaceVariant = theme.innerSurface,
+            onSurfaceVariant = theme.textSecondary,
+            outline = theme.cardBorder
+        )
+    } else {
+        darkColorScheme(
+            primary = theme.accentPrimary,
+            onPrimary = theme.onAccent,
+            background = theme.bgTop,
+            onBackground = theme.textPrimary,
+            surface = theme.dialogBg,
+            onSurface = theme.textPrimary,
+            surfaceVariant = theme.innerSurface,
+            onSurfaceVariant = theme.textSecondary,
+            outline = theme.cardBorder
+        )
+    }
+
+    CompositionLocalProvider(LocalFuelSenseTheme provides theme) {
+        MaterialTheme(colorScheme = colorScheme) {
+            FuelSenseApp(
+                currentThemeId = themeId,
+                onSelectTheme = { newId ->
+                    themeId = newId
+                    ThemeStore.saveThemeId(context, newId)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun FuelSenseApp(
+    currentThemeId: FuelSenseThemeId,
+    onSelectTheme: (FuelSenseThemeId) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalFuelSenseTheme.current
 
     var stations by remember { mutableStateOf(StationStore.loadStations(context)) }
     var tankLiters by remember { mutableStateOf(StationStore.loadTankLiters(context)) }
@@ -101,6 +157,7 @@ fun FuelSenseApp() {
     var isLoading by remember { mutableStateOf(true) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<LiveStationQuote?>(null) }
 
     var stationPriceJumps by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
@@ -184,20 +241,21 @@ fun FuelSenseApp() {
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(BgDarkTop, BgDarkBottom)))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        FuelSenseAmbientBackground(theme = theme)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
         Scaffold(
             containerColor = Color.Transparent,
             floatingActionButton = {
                 FloatingActionButton(
                     onClick = { showAddDialog = true },
-                    containerColor = AccentBlue,
-                    contentColor = Color(0xFF08101E)
+                    containerColor = theme.accentPrimary,
+                    contentColor = theme.onAccent
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Προσθήκη πρατηρίου")
                 }
@@ -234,7 +292,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.7.3", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.8.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -249,15 +307,45 @@ fun FuelSenseApp() {
                                 color = TextSecondary
                             )
                         }
-                        IconButton(
-                            onClick = { refreshAll(forceMarketRefresh = true) },
-                            enabled = !isLoading
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Ανανέωση",
-                                tint = AccentBlue
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = GlassCard,
+                                border = BorderStroke(1.dp, GlassBorder)
+                            ) {
+                                IconButton(
+                                    onClick = { refreshAll(forceMarketRefresh = true) },
+                                    enabled = !isLoading,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Ανανέωση",
+                                        tint = AccentBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = GlassCard,
+                                border = BorderStroke(1.dp, GlassBorder)
+                            ) {
+                                IconButton(
+                                    onClick = { showThemeDialog = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Επιλογή θέματος",
+                                        tint = AccentBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -380,6 +468,7 @@ fun FuelSenseApp() {
                 }
             }
         }
+        }
     }
 
     if (showAddDialog) {
@@ -432,14 +521,23 @@ fun FuelSenseApp() {
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.7.3",
+            versionLabel = "v2.8.0",
             onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    if (showThemeDialog) {
+        ThemePickerDialog(
+            selectedId = currentThemeId,
+            onSelect = onSelectTheme,
+            onDismiss = { showThemeDialog = false }
         )
     }
 }
 
 @Composable
 private fun TankLitersBar(selectedLiters: Double, onSelect: (Double) -> Unit) {
+    val theme = LocalFuelSenseTheme.current
     val options = listOf(20.0, 30.0, 40.0, 50.0)
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -450,18 +548,27 @@ private fun TankLitersBar(selectedLiters: Double, onSelect: (Double) -> Unit) {
         options.forEach { liters ->
             val active = liters == selectedLiters
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
+                shape = RoundedCornerShape(if (theme.isBentoLayout) 12.dp else 10.dp),
+                color = if (active) AccentBlue.copy(alpha = 0.20f) else GlassCard,
                 border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
-                modifier = Modifier.clickable { onSelect(liters) }
+                modifier = (if (theme.isBentoLayout) Modifier.weight(1f) else Modifier)
+                    .clip(RoundedCornerShape(if (theme.isBentoLayout) 12.dp else 10.dp))
+                    .clickable { onSelect(liters) }
             ) {
-                Text(
-                    text = "${liters.toInt()}L",
-                    color = if (active) AccentBlue else TextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(
+                        horizontal = if (theme.isBentoLayout) 6.dp else 12.dp,
+                        vertical = 6.dp
+                    )
+                ) {
+                    Text(
+                        text = "${liters.toInt()}L",
+                        color = if (active) AccentBlue else TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
             }
         }
     }
@@ -480,9 +587,10 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
         ConfidenceLevel.LOW -> AccentRed
     }
 
+    val theme = LocalFuelSenseTheme.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(theme.cardCornerDp.dp),
         color = GlassCard,
         border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f))
     ) {
@@ -539,44 +647,109 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
 
             if (f.horizons.isNotEmpty()) {
                 HorizontalDivider(color = GlassBorder)
-                f.horizons.forEach { h ->
-                    val dColor = when {
-                        h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
-                        h.deltaEurPerL >= h.thresholdEurL -> AccentRed
-                        else -> TextSecondary
+                if (theme.isBentoLayout) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        f.horizons.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { h ->
+                                    val dColor = when {
+                                        h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
+                                        h.deltaEurPerL >= h.thresholdEurL -> AccentRed
+                                        else -> TextSecondary
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = theme.innerSurface,
+                                        border = BorderStroke(1.dp, theme.innerBorder)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = h.label,
+                                                    color = TextSecondary,
+                                                    fontSize = 10.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = "${h.dirAccPct.toInt()}% bt",
+                                                    color = TextSecondary.copy(alpha = 0.8f),
+                                                    fontSize = 9.5.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
+                                                color = dColor,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
+                                                color = dColor.copy(alpha = 0.9f),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = h.label,
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1.25f)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
-                            color = dColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(0.70f)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
-                            color = dColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1.05f)
-                        )
-                        Text(
-                            text = "${h.dirAccPct.toInt()}% bt",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
+                } else {
+                    f.horizons.forEach { h ->
+                        val dColor = when {
+                            h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
+                            h.deltaEurPerL >= h.thresholdEurL -> AccentRed
+                            else -> TextSecondary
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = h.label,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1.25f)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
+                                color = dColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(0.70f)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt()),
+                                color = dColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1.05f)
+                            )
+                            Text(
+                                text = "${h.dirAccPct.toInt()}% bt",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }
@@ -663,12 +836,13 @@ private fun StationGlassCard(
         null -> TextSecondary
     }
 
+    val stationCorner = (LocalFuelSenseTheme.current.cardCornerDp - 2).coerceAtLeast(12).dp
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(stationCorner))
             .clickable { onOpenMaps() },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(stationCorner),
         color = GlassCard,
         border = BorderStroke(1.dp, borderCol)
     ) {
@@ -896,7 +1070,7 @@ private fun ManualPriceDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF151C2F),
+        containerColor = LocalFuelSenseTheme.current.dialogBg,
         title = { Text("Χειροκίνητη Τιμή 95", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1097,7 +1271,7 @@ private fun AddStationDialog(
                 .fillMaxWidth(0.94f)
                 .heightIn(max = 680.dp),
             shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF151C2F),
+            color = LocalFuelSenseTheme.current.dialogBg,
             border = BorderStroke(1.dp, GlassBorder)
         ) {
             Column(
