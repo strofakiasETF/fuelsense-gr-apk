@@ -455,7 +455,7 @@ fun SettingsDialog(
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     // Section 1: View Mode (Simple vs Full)
                     item {
@@ -536,7 +536,7 @@ fun SettingsDialog(
                                             text = mode.description,
                                             color = activeTheme.textSecondary,
                                             fontSize = 10.5.sp,
-                                            lineHeight = 14.sp
+                                            lineHeight = 13.sp
                                         )
                                     }
                                 }
@@ -619,7 +619,7 @@ fun SettingsDialog(
                                         text = itemId.subtitle,
                                         color = activeTheme.textSecondary,
                                         fontSize = 11.sp,
-                                        lineHeight = 15.sp
+                                        lineHeight = 13.5.sp
                                     )
                                 }
 

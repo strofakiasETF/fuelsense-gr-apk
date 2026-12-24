@@ -109,8 +109,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
         border = BorderStroke(1.dp, ChartGlassBorder)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             // Header row
             Row(
@@ -199,7 +199,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -240,7 +240,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -656,7 +656,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 },
                 color = ChartTextSecondary.copy(alpha = 0.88f),
                 fontSize = 10.sp,
-                lineHeight = 14.sp
+                lineHeight = 13.sp
             )
         }
     }

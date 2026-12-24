@@ -302,7 +302,7 @@ fun AppInfoDialog(
                 // Scrollable content
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     if (activeTab == InfoTab.HOW_IT_WORKS) {
                         items(GUIDE_STEPS) { step ->
@@ -345,7 +345,7 @@ fun AppInfoDialog(
                                         text = step.body,
                                         color = theme.textSecondary,
                                         fontSize = 12.sp,
-                                        lineHeight = 17.sp
+                                        lineHeight = 15.5.sp
                                     )
                                 }
                             }
@@ -391,7 +391,7 @@ fun AppInfoDialog(
                                         text = item.explanation,
                                         color = theme.textSecondary,
                                         fontSize = 11.5.sp,
-                                        lineHeight = 16.5.sp
+                                        lineHeight = 15.sp
                                     )
                                 }
                             }

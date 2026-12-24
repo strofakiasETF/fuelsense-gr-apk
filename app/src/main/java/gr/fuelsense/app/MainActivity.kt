@@ -46,12 +46,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -131,7 +133,19 @@ private fun FuelSenseThemedRoot() {
     }
 
     CompositionLocalProvider(LocalFuelSenseTheme provides theme) {
-        MaterialTheme(colorScheme = colorScheme) {
+        val compactTypography = remember {
+            Typography(
+                bodyLarge = TextStyle(fontSize = 14.sp, lineHeight = TextUnit.Unspecified),
+                bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = TextUnit.Unspecified),
+                bodySmall = TextStyle(fontSize = 11.sp, lineHeight = TextUnit.Unspecified),
+                titleMedium = TextStyle(fontSize = 15.sp, lineHeight = TextUnit.Unspecified),
+                titleSmall = TextStyle(fontSize = 13.sp, lineHeight = TextUnit.Unspecified),
+                labelLarge = TextStyle(fontSize = 13.sp, lineHeight = TextUnit.Unspecified),
+                labelMedium = TextStyle(fontSize = 11.sp, lineHeight = TextUnit.Unspecified),
+                labelSmall = TextStyle(fontSize = 10.sp, lineHeight = TextUnit.Unspecified)
+            )
+        }
+        MaterialTheme(colorScheme = colorScheme, typography = compactTypography) {
             FuelSenseApp(
                 currentThemeId = themeId,
                 onSelectTheme = { newId ->
@@ -270,9 +284,9 @@ fun FuelSenseApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)
             ) {
                 item {
                     Row(
@@ -280,27 +294,25 @@ fun FuelSenseApp(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "FuelSense GR",
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                )
-                            }
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "FuelSense GR",
+                                fontSize = 22.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
                             Text(
                                 text = "@strofakias",
                                 fontSize = 11.sp,
+                                lineHeight = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = AccentBlue.copy(alpha = 0.85f)
                             )
                             Text(
                                 text = "Απλή Αμόλυβδη 95 · Πρόβλεψη",
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
                                 color = TextSecondary
                             )
                         }
@@ -498,7 +510,7 @@ fun FuelSenseApp(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -578,7 +590,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.19.0",
+            versionLabel = "v2.20.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -642,11 +654,11 @@ private fun FillAmountBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // Row 1: Tank volume in Liters (20-80L in 1 row)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = if (isLitersMode) "Ρεζερβουάρ (${selection.liters.toInt()}L)" else "Ρεζερβουάρ (λίτρα)",
                     color = if (isLitersMode) AccentBlue else TextSecondary,
@@ -673,7 +685,7 @@ private fun FillAmountBar(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 5.5.dp)
+                                modifier = Modifier.padding(vertical = 4.5.dp)
                             ) {
                                 Text(
                                     text = "${liters.toInt()}L",
@@ -690,7 +702,7 @@ private fun FillAmountBar(
             }
 
             // Row 2: Fill budget in Euros (20-120€ in 1 row)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€)" else "ή Ποσό γεμίσματος (€)",
                     color = if (isEurosMode) AccentBlue else TextSecondary,
@@ -718,7 +730,7 @@ private fun FillAmountBar(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 5.5.dp)
+                                modifier = Modifier.padding(vertical = 4.5.dp)
                             ) {
                                 Text(
                                     text = "${euros.toInt()}€",
@@ -758,33 +770,34 @@ private fun ForecastGlassCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(theme.cardCornerDp.dp),
         color = GlassCard,
-        border = BorderStroke(2.dp, badgeColor.copy(alpha = 0.85f))
+        border = BorderStroke(1.5.dp, badgeColor.copy(alpha = 0.82f))
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(badgeColor.copy(alpha = 0.26f))
-                        .border(1.5.dp, badgeColor.copy(alpha = 0.90f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                        .padding(end = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(badgeColor.copy(alpha = 0.24f))
+                        .border(1.2.dp, badgeColor.copy(alpha = 0.88f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = f.headline,
                         color = badgeColor,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 18.sp,
-                        letterSpacing = 0.5.sp,
+                        fontSize = 14.5.sp,
+                        lineHeight = 17.sp,
+                        letterSpacing = 0.3.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 if (f.error == null) {
                     Box(
                         modifier = Modifier
@@ -796,7 +809,8 @@ private fun ForecastGlassCard(
                             text = "${f.confidenceLevel.label} ${f.confidenceScore}%",
                             color = confColor,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -804,29 +818,32 @@ private fun ForecastGlassCard(
                 }
             }
 
-            Text(
-                text = f.subline,
-                color = TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
-
-            if (!isSimpleMode && f.diagnostics.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = f.diagnostics.joinToString(" · "),
-                    color = if (f.confidenceLevel == ConfidenceLevel.LOW) AccentAmber else TextSecondary,
-                    fontSize = 11.sp
+                    text = f.subline,
+                    color = TextPrimary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.5.sp,
+                    fontWeight = FontWeight.Medium
                 )
+                if (!isSimpleMode && f.diagnostics.isNotEmpty()) {
+                    Text(
+                        text = f.diagnostics.joinToString(" · "),
+                        color = if (f.confidenceLevel == ConfidenceLevel.LOW) AccentAmber else TextSecondary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
+                    )
+                }
             }
 
             if (f.horizons.isNotEmpty()) {
                 HorizontalDivider(color = GlassBorder)
                 if (theme.isBentoLayout) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         f.horizons.chunked(2).forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 pair.forEach { h ->
                                     val dColor = when {
@@ -836,13 +853,13 @@ private fun ForecastGlassCard(
                                     }
                                     Surface(
                                         modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(13.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = theme.innerSurface,
                                         border = BorderStroke(1.dp, theme.innerBorder)
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -853,6 +870,7 @@ private fun ForecastGlassCard(
                                                     text = h.label,
                                                     color = TextSecondary,
                                                     fontSize = 10.5.sp,
+                                                    lineHeight = 13.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
@@ -861,7 +879,8 @@ private fun ForecastGlassCard(
                                                     Text(
                                                         text = "${h.dirAccPct.toInt()}% bt",
                                                         color = TextSecondary.copy(alpha = 0.8f),
-                                                        fontSize = 9.5.sp
+                                                        fontSize = 9.5.sp,
+                                                        lineHeight = 12.sp
                                                     )
                                                 }
                                             }
@@ -872,13 +891,15 @@ private fun ForecastGlassCard(
                                                     String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt())
                                                 },
                                                 color = dColor,
-                                                fontSize = 14.sp,
+                                                fontSize = 13.5.sp,
+                                                lineHeight = 14.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
                                                 text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
                                                 color = dColor.copy(alpha = 0.9f),
-                                                fontSize = 11.sp,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
@@ -891,53 +912,59 @@ private fun ForecastGlassCard(
                         }
                     }
                 } else {
-                    f.horizons.forEach { h ->
-                        val dColor = when {
-                            h.deltaEurPerL <= -0.0005 -> AccentGreen
-                            h.deltaEurPerL >= 0.0005 -> AccentRed
-                            else -> TextSecondary
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = h.label,
-                                color = TextPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(if (isSimpleMode) 1.30f else 1.15f)
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
-                                color = dColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(if (isSimpleMode) 0.85f else 0.72f)
-                            )
-                            Text(
-                                text = if (f.fillMode == FillInputMode.EUROS) {
-                                    String.format(Locale.US, "%+.2fL/%d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
-                                } else {
-                                    String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt())
-                                },
-                                color = dColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.weight(if (isSimpleMode) 1.15f else 1.05f)
-                            )
-                            if (!isSimpleMode) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        f.horizons.forEach { h ->
+                            val dColor = when {
+                                h.deltaEurPerL <= -0.0005 -> AccentGreen
+                                h.deltaEurPerL >= 0.0005 -> AccentRed
+                                else -> TextSecondary
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "${h.dirAccPct.toInt()}% bt",
-                                    color = TextSecondary,
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.width(48.dp)
+                                    text = h.label,
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(if (isSimpleMode) 1.30f else 1.15f)
                                 )
+                                Text(
+                                    text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
+                                    color = dColor,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(if (isSimpleMode) 0.85f else 0.72f)
+                                )
+                                Text(
+                                    text = if (f.fillMode == FillInputMode.EUROS) {
+                                        String.format(Locale.US, "%+.2fL/%d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
+                                    } else {
+                                        String.format(Locale.US, "%+.2f€/%dL", h.deltaForTankEur, f.tankLiters.toInt())
+                                    },
+                                    color = dColor,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(if (isSimpleMode) 1.15f else 1.05f)
+                                )
+                                if (!isSimpleMode) {
+                                    Text(
+                                        text = "${h.dirAccPct.toInt()}% bt",
+                                        color = TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.width(46.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -946,28 +973,32 @@ private fun ForecastGlassCard(
 
             if (!isSimpleMode && f.latestBrentUsd > 0) {
                 HorizontalDivider(color = GlassBorder)
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "Brent: $%.2f · RBOB: $%.2f · EUR/USD: %.4f · Μ.Ο.: %.3f€ (Προ φόρων: %.3f€)",
-                        f.latestBrentUsd, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur, f.netPreTaxRetailEur
-                    ),
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
-                val scorecardText = f.liveScorecard?.let { sc ->
-                    String.format(
-                        Locale.US,
-                        "Live έλεγχος (%d προβλ.): %.0f%% φορά · MAE ±%.3f€/L",
-                        sc.evaluatedCount, sc.hitRatePct, sc.realizedMaeEurL
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Brent: $%.2f · RBOB: $%.2f · EUR/USD: %.4f · Μ.Ο.: %.3f€ (Προ φόρων: %.3f€)",
+                            f.latestBrentUsd, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur, f.netPreTaxRetailEur
+                        ),
+                        color = TextSecondary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
                     )
-                } ?: "Live έλεγχος: καταγραφή σε εξέλιξη (πρώτη μέτρηση σε 2-3 μέρες)"
+                    val scorecardText = f.liveScorecard?.let { sc ->
+                        String.format(
+                            Locale.US,
+                            "Live έλεγχος (%d προβλ.): %.0f%% φορά · MAE ±%.3f€/L",
+                            sc.evaluatedCount, sc.hitRatePct, sc.realizedMaeEurL
+                        )
+                    } ?: "Live έλεγχος: καταγραφή σε εξέλιξη (πρώτη μέτρηση σε 2-3 μέρες)"
 
-                Text(
-                    text = "$scorecardText · Μοντέλο ${f.modelVersionLabel} (${f.refDate})",
-                    color = TextSecondary.copy(alpha = 0.85f),
-                    fontSize = 10.sp
-                )
+                    Text(
+                        text = "$scorecardText · Μοντέλο ${f.modelVersionLabel} (${f.refDate})",
+                        color = TextSecondary.copy(alpha = 0.85f),
+                        fontSize = 10.sp,
+                        lineHeight = 13.5.sp
+                    )
+                }
             }
         }
     }
@@ -1020,7 +1051,7 @@ private fun StationGlassCard(
         color = GlassCard,
         border = BorderStroke(1.dp, borderCol)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
