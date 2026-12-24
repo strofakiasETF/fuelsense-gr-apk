@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -263,22 +264,7 @@ fun FuelSenseApp(
                 .navigationBarsPadding()
         ) {
         Scaffold(
-            containerColor = Color.Transparent,
-            floatingActionButton = {
-                FloatingActionButton(
-                    onClick = {
-                        if (stations.size >= StationStore.MAX_STATIONS) {
-                            showLimitDialog = true
-                        } else {
-                            showAddDialog = true
-                        }
-                    },
-                    containerColor = theme.accentPrimary,
-                    contentColor = theme.onAccent
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Προσθήκη πρατηρίου")
-                }
-            }
+            containerColor = Color.Transparent
         ) { padding ->
             LazyColumn(
                 modifier = Modifier
@@ -286,7 +272,7 @@ fun FuelSenseApp(
                     .padding(padding)
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp)
+                contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
             ) {
                 item {
                     Row(
@@ -415,19 +401,59 @@ fun FuelSenseApp(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "ΤΑ ΠΡΑΤΗΡΙΑ ΜΟΥ (${stations.size}/${StationStore.MAX_STATIONS})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextSecondary,
-                            letterSpacing = 1.sp
-                        )
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = AccentBlue
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "ΤΑ ΠΡΑΤΗΡΙΑ ΜΟΥ (${stations.size}/${StationStore.MAX_STATIONS})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextSecondary,
+                                letterSpacing = 0.8.sp
                             )
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AccentBlue
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AccentBlue.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (stations.size >= StationStore.MAX_STATIONS) {
+                                        showLimitDialog = true
+                                    } else {
+                                        showAddDialog = true
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Προσθήκη πρατηρίου",
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Προσθήκη",
+                                    color = AccentBlue,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -552,7 +578,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.18.0",
+            versionLabel = "v2.19.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -603,97 +629,106 @@ private fun FillAmountBar(
     val theme = LocalFuelSenseTheme.current
     val literOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0)
     val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 100.0, 120.0)
-    val chipCorner = if (theme.isBentoLayout) 11.dp else 9.dp
+    val chipCorner = if (theme.isBentoLayout) 10.dp else 8.dp
     val isLitersMode = selection.mode == FillInputMode.LITERS
     val isEurosMode = selection.mode == FillInputMode.EUROS
 
-    Column(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        shape = RoundedCornerShape((theme.cardCornerDp - 2).coerceAtLeast(12).dp),
+        color = GlassCard,
+        border = BorderStroke(1.dp, GlassBorder)
     ) {
-        // Row 1: Tank volume in Liters (20-80L in 1 row)
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                text = if (isLitersMode) "Ποσότητα ρεζερβουάρ (${selection.liters.toInt()}L):" else "Ποσότητα ρεζερβουάρ (λίτρα):",
-                color = if (isLitersMode) AccentBlue else TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = if (isLitersMode) FontWeight.SemiBold else FontWeight.Medium
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                literOptions.forEach { liters ->
-                    val active = isLitersMode && liters == selection.liters
-                    Surface(
-                        shape = RoundedCornerShape(chipCorner),
-                        color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
-                        border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(chipCorner))
-                            .clickable {
-                                onSelect(selection.copy(mode = FillInputMode.LITERS, liters = liters))
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 7.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // Row 1: Tank volume in Liters (20-80L in 1 row)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (isLitersMode) "Ρεζερβουάρ (${selection.liters.toInt()}L)" else "Ρεζερβουάρ (λίτρα)",
+                    color = if (isLitersMode) AccentBlue else TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = if (isLitersMode) FontWeight.SemiBold else FontWeight.Medium
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    literOptions.forEach { liters ->
+                        val active = isLitersMode && liters == selection.liters
+                        Surface(
+                            shape = RoundedCornerShape(chipCorner),
+                            color = if (active) AccentBlue.copy(alpha = 0.24f) else theme.innerSurface,
+                            border = BorderStroke(1.dp, if (active) AccentBlue else theme.innerBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(chipCorner))
+                                .clickable {
+                                    onSelect(selection.copy(mode = FillInputMode.LITERS, liters = liters))
+                                }
                         ) {
-                            Text(
-                                text = "${liters.toInt()}L",
-                                color = if (active) AccentBlue else TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 5.5.dp)
+                            ) {
+                                Text(
+                                    text = "${liters.toInt()}L",
+                                    color = if (active) AccentBlue else TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Row 2: Fill budget in Euros (20-120€ in 1 row)
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€):" else "ή Ποσό γεμίσματος (€):",
-                color = if (isEurosMode) AccentBlue else TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = if (isEurosMode) FontWeight.SemiBold else FontWeight.Medium
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                euroOptions.forEach { euros ->
-                    val active = isEurosMode && euros == selection.euros
-                    val isThreeDigit = euros >= 100.0
-                    Surface(
-                        shape = RoundedCornerShape(chipCorner),
-                        color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
-                        border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
-                        modifier = Modifier
-                            .weight(if (isThreeDigit) 1.26f else 1f)
-                            .clip(RoundedCornerShape(chipCorner))
-                            .clickable {
-                                onSelect(selection.copy(mode = FillInputMode.EUROS, euros = euros))
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 7.dp)
+            // Row 2: Fill budget in Euros (20-120€ in 1 row)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€)" else "ή Ποσό γεμίσματος (€)",
+                    color = if (isEurosMode) AccentBlue else TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = if (isEurosMode) FontWeight.SemiBold else FontWeight.Medium
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    euroOptions.forEach { euros ->
+                        val active = isEurosMode && euros == selection.euros
+                        val isThreeDigit = euros >= 100.0
+                        Surface(
+                            shape = RoundedCornerShape(chipCorner),
+                            color = if (active) AccentBlue.copy(alpha = 0.24f) else theme.innerSurface,
+                            border = BorderStroke(1.dp, if (active) AccentBlue else theme.innerBorder),
+                            modifier = Modifier
+                                .weight(if (isThreeDigit) 1.28f else 1f)
+                                .clip(RoundedCornerShape(chipCorner))
+                                .clickable {
+                                    onSelect(selection.copy(mode = FillInputMode.EUROS, euros = euros))
+                                }
                         ) {
-                            Text(
-                                text = "${euros.toInt()}€",
-                                color = if (active) AccentBlue else TextSecondary,
-                                fontSize = if (isThreeDigit) 9.sp else 10.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 5.5.dp)
+                            ) {
+                                Text(
+                                    text = "${euros.toInt()}€",
+                                    color = if (active) AccentBlue else TextSecondary,
+                                    fontSize = if (isThreeDigit) 9.sp else 10.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -728,26 +763,28 @@ private fun ForecastGlassCard(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(badgeColor.copy(alpha = 0.28f))
+                        .background(badgeColor.copy(alpha = 0.26f))
                         .border(1.5.dp, badgeColor.copy(alpha = 0.90f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
                 ) {
                     Text(
                         text = f.headline,
                         color = badgeColor,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 19.sp,
-                        letterSpacing = 0.6.sp,
+                        fontSize = 18.sp,
+                        letterSpacing = 0.5.sp,
                         maxLines = 1,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.weight(1f))
                 if (f.error == null) {
                     Box(
                         modifier = Modifier
@@ -759,7 +796,9 @@ private fun ForecastGlassCard(
                             text = "${f.confidenceLevel.label} ${f.confidenceScore}%",
                             color = confColor,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -869,14 +908,15 @@ private fun ForecastGlassCard(
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(if (isSimpleMode) 1.35f else 1.25f)
+                                modifier = Modifier.weight(if (isSimpleMode) 1.30f else 1.15f)
                             )
                             Text(
                                 text = String.format(Locale.US, "%+.2f%%", h.deltaPct),
                                 color = dColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(if (isSimpleMode) 0.85f else 0.70f)
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(if (isSimpleMode) 0.85f else 0.72f)
                             )
                             Text(
                                 text = if (f.fillMode == FillInputMode.EUROS) {
@@ -887,13 +927,16 @@ private fun ForecastGlassCard(
                                 color = dColor,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.End,
                                 modifier = Modifier.weight(if (isSimpleMode) 1.15f else 1.05f)
                             )
                             if (!isSimpleMode) {
                                 Text(
                                     text = "${h.dirAccPct.toInt()}% bt",
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(48.dp)
                                 )
                             }
                         }
@@ -930,6 +973,25 @@ private fun ForecastGlassCard(
     }
 }
 
+private fun formatStationAddress(raw: String): String {
+    val cleaned = raw.trim()
+        .replace(Regex("([Α-Ωα-ω])\?"), "$1'")
+        .replace(Regex("\s+"), " ")
+    if (cleaned.isBlank()) return ""
+    val letters = cleaned.filter { it.isLetter() }
+    val isMostlyUpper = letters.isNotEmpty() && letters.count { it.isUpperCase() } >= (letters.length * 0.75)
+    if (!isMostlyUpper) return cleaned
+    val grLocale = Locale("el", "GR")
+    return cleaned.split(" ").joinToString(" ") { word ->
+        val cleanLetters = word.filter { it.isLetter() }
+        when {
+            cleanLetters.length <= 1 -> word.uppercase(grLocale)
+            word.endsWith(".") && cleanLetters.length <= 3 -> word.replaceFirstChar { it.titlecase(grLocale) }
+            else -> word.lowercase(grLocale).replaceFirstChar { it.titlecase(grLocale) }
+        }
+    }
+}
+
 @Composable
 private fun StationGlassCard(
     quote: LiveStationQuote,
@@ -945,6 +1007,11 @@ private fun StationGlassCard(
     val borderCol = if (isCheapest) AccentGreen.copy(alpha = 0.6f) else GlassBorder
 
     val stationCorner = (LocalFuelSenseTheme.current.cardCornerDp - 2).coerceAtLeast(12).dp
+    val brandTitle = quote.station.brand.ifBlank { quote.station.label }
+    val formattedAddress = remember(quote.station.address) {
+        formatStationAddress(quote.station.address)
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -953,7 +1020,7 @@ private fun StationGlassCard(
         color = GlassCard,
         border = BorderStroke(1.dp, borderCol)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -968,27 +1035,33 @@ private fun StationGlassCard(
                 ) {
                     BrandLogoBadge(
                         brand = quote.station.brand,
-                        badgeSize = 42.dp
+                        badgeSize = 40.dp
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val fullTitle = if (quote.station.address.isNotBlank()) {
-                            "${quote.station.brand} — ${quote.station.address}"
-                        } else {
-                            quote.station.label
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = fullTitle,
+                            text = brandTitle,
                             color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            lineHeight = 18.sp
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (formattedAddress.isNotBlank()) {
+                            Text(
+                                text = formattedAddress,
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
                         quote.fuelName?.takeIf { it.isNotBlank() }?.let { productName ->
                             Text(
                                 text = productName,
-                                color = TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp
+                                color = TextSecondary.copy(alpha = 0.78f),
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -999,7 +1072,9 @@ private fun StationGlassCard(
                         text = quote.priceEur?.let { String.format(Locale.US, "%.3f €", it) } ?: "—",
                         color = if (isCheapest) AccentGreen else TextPrimary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp
+                        fontSize = 20.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     if (isCheapest) {
                         Box(
@@ -1021,74 +1096,6 @@ private fun StationGlassCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (quote.winningSource == PriceSource.MANUAL) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(AccentAmber.copy(alpha = 0.16f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "Χειροκίνητη",
-                                color = AccentAmber,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    } else if (quote.winningSource == PriceSource.CACHE) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(TextSecondary.copy(alpha = 0.16f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "Αποθηκευμένη",
-                                color = TextSecondary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Ενημέρωση: ${quote.uploadedAtDisplay}",
-                        color = TextSecondary,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onEditManual, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Χειροκίνητη τιμή",
-                            tint = if (quote.hasManualOverride) AccentAmber else TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Διαγραφή",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
             if (quote.priceEur != null) {
                 val diffFromCheapestPerL = if (cheapestPrice != null) (quote.priceEur - cheapestPrice) else 0.0
                 val hasLoss: Boolean
@@ -1099,7 +1106,6 @@ private fun StationGlassCard(
                     val litersLost = (maxLiters - litersReceived).coerceAtLeast(0.0)
                     hasLoss = !isCheapest && litersLost >= 0.01
                     when {
-                        isCheapest -> String.format(Locale.US, "Φθηνότερο · %d€ = %.2fL", budget.toInt(), litersReceived)
                         hasLoss -> String.format(
                             Locale.US,
                             "%d€ = %.2fL (-%.2fL λιγότερα)",
@@ -1115,7 +1121,6 @@ private fun StationGlassCard(
                     val diffFromCheapest = diffFromCheapestPerL * liters
                     hasLoss = !isCheapest && diffFromCheapest >= 0.01
                     when {
-                        isCheapest -> "Φθηνότερο · ${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
                         hasLoss -> "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)} (+${String.format(Locale.US, "%.2f€", diffFromCheapest)} ακριβότερο)"
                         else -> "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
                     }
@@ -1127,12 +1132,83 @@ private fun StationGlassCard(
                     else -> TextSecondary
                 }
 
-                Text(
-                    text = diffText,
-                    color = diffLineColor,
-                    fontSize = 12.sp,
-                    fontWeight = if (isCheapest || hasLoss) FontWeight.Medium else FontWeight.Normal
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = diffText,
+                            color = diffLineColor,
+                            fontSize = 12.sp,
+                            fontWeight = if (isCheapest || hasLoss) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (quote.winningSource == PriceSource.MANUAL) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(AccentAmber.copy(alpha = 0.16f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "Χειροκίνητη",
+                                        color = AccentAmber,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else if (quote.winningSource == PriceSource.CACHE) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(TextSecondary.copy(alpha = 0.16f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "Αποθηκευμένη",
+                                        color = TextSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Ενημέρωση: ${quote.uploadedAtDisplay}",
+                                color = TextSecondary.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onEditManual, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Χειροκίνητη τιμή",
+                                tint = if (quote.hasManualOverride) AccentAmber else TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Διαγραφή",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
 
                 // Έξυπνες ενδείξεις ανά πρατήριο (μόνο στην Πλήρη προβολή για να μένει καθαρή η Απλή)
                 if (!isSimpleMode) {
@@ -1173,8 +1249,37 @@ private fun StationGlassCard(
                         }
                     }
                 }
-            } else if (quote.error != null) {
-                Text(text = quote.error, color = AccentRed, fontSize = 11.sp)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = quote.error ?: "Ενημέρωση: ${quote.uploadedAtDisplay}",
+                        color = if (quote.error != null) AccentRed else TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onEditManual, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Χειροκίνητη τιμή",
+                                tint = if (quote.hasManualOverride) AccentAmber else TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Διαγραφή",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

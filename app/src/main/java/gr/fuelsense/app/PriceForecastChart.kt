@@ -73,7 +73,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
     val lastPoint = points.last()
     val lastHistIdx = points.indexOfLast { !it.isForecast }.takeIf { it >= 0 } ?: todayIdx
     val isRetailToday = f.retailLagDays <= 0
-    val anchorShortTitle = if (isRetailToday) "ΣΗΜΕΡΑ" else "ΣΗΜΕΡΑ (ΕΚΤ.)"
+    val anchorShortTitle = "ΣΗΜΕΡΑ"
     val anchorDividerLabel = "ΣΗΜΕΡΑ"
     val anchorDetailTitle = if (isRetailToday) {
         "ΣΗΜΕΡΑ (Μ.Ο. ΕΛΛΑΔΑΣ)"
@@ -115,21 +115,23 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
             // Header row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ΠΟΡΕΙΑ ΤΙΜΗΣ 95 (€/L)",
                         color = ChartTextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1
                     )
                     Text(
-                        text = if (f.retailLagDays > 0) "25 ημ. ιστορικό · +5 ημ. από σήμερα (Μ.Ο. -${f.retailLagDays}μ)" else "25 ημ. ιστορικό · +5 ημ. πρόβλεψη",
+                        text = if (f.retailLagDays > 0) "25ημ ιστορικό · +5ημ (Μ.Ο. -${f.retailLagDays}μ)" else "25ημ ιστορικό · +5ημ πρόβλεψη",
                         color = ChartTextSecondary,
-                        fontSize = 11.sp
+                        fontSize = 10.5.sp,
+                        maxLines = 1
                     )
                 }
 
@@ -139,13 +141,15 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                             .clip(RoundedCornerShape(8.dp))
                             .background(ChartHistoryBlue.copy(alpha = 0.16f))
                             .clickable { selectedIdx = null }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = "Επαναφορά",
                             color = ChartHistoryBlue,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 } else {
@@ -153,14 +157,16 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(tagColor.copy(alpha = 0.14f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .background(tagColor.copy(alpha = 0.15f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = String.format(Locale.US, "+5μ: %+.2f%%", delta10dPct),
                             color = tagColor,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -234,30 +240,37 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatMiniColumn(
-                            label = "ΧΑΜΗΛΟ 25ΗΜ",
+                            label = "ΧΑΜΗΛΟ",
                             value = String.format(Locale.US, "%.3f€", histMin),
-                            valueColor = ChartGreen
+                            valueColor = ChartGreen,
+                            modifier = Modifier.weight(1f),
+                            alignment = Alignment.Start
                         )
                         StatMiniColumn(
                             label = anchorShortTitle,
                             value = String.format(Locale.US, "%.3f€", todayPoint.priceEur),
-                            valueColor = ChartTextPrimary
+                            valueColor = ChartTextPrimary,
+                            modifier = Modifier.weight(1f),
+                            alignment = Alignment.CenterHorizontally
                         )
                         StatMiniColumn(
-                            label = "ΥΨΗΛΟ 25ΗΜ",
+                            label = "ΥΨΗΛΟ",
                             value = String.format(Locale.US, "%.3f€", histMax),
-                            valueColor = ChartRed
+                            valueColor = ChartRed,
+                            modifier = Modifier.weight(1f),
+                            alignment = Alignment.CenterHorizontally
                         )
                         StatMiniColumn(
                             label = "ΣΤΟΧΟΣ +5Μ",
                             value = String.format(Locale.US, "%.3f€", lastPoint.priceEur),
                             valueColor = forecastColor,
-                            alignEnd = true
+                            modifier = Modifier.weight(1f),
+                            alignment = Alignment.End
                         )
                     }
                 }
@@ -550,9 +563,11 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 drawCircle(color = forecastColor, radius = 3.8.dp.toPx(), center = lastCenter)
                 drawCircle(color = theme.chartDotCore, radius = 1.6.dp.toPx(), center = lastCenter)
 
-                // Floating end price label at +10d (when not actively inspecting)
+                // Floating end price label at +5d positioned cleanly above the upper uncertainty band
                 if (selectedIdx == null) {
-                    val labelY = (lastCenter.y - 9.dp.toPx()).coerceIn(plotTop + 10.dp.toPx(), plotBottom - 6.dp.toPx())
+                    val bandTopY = yFor(lastPoint.priceEur + lastPoint.bandHalfWidthEur)
+                    val anchorY = min(lastCenter.y, bandTopY)
+                    val labelY = (anchorY - 7.dp.toPx()).coerceIn(plotTop + 10.dp.toPx(), plotBottom - 6.dp.toPx())
                     drawContext.canvas.nativeCanvas.drawText(
                         String.format(Locale.US, "%.3f€", lastPoint.priceEur),
                         plotRight,
@@ -587,6 +602,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 ).distinct()
 
                 val tickY = plotBottom + 14.dp.toPx()
+                val minGapPx = 38.dp.toPx()
+                val lastTickX = (plotRight - 10.dp.toPx()).coerceAtLeast(plotLeft + 14.dp.toPx())
                 for (ti in tickIndices) {
                     val pt = points[ti]
                     val lbl = when (pt.dayOffset) {
@@ -594,7 +611,12 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         5 -> "+5μ"
                         else -> pt.shortLabel
                     }
-                    val tx = xFor(ti).coerceIn(plotLeft + 14.dp.toPx(), plotRight - 14.dp.toPx())
+                    val rawX = xFor(ti)
+                    val tx = when {
+                        ti == lastIdx -> lastTickX
+                        ti == todayIdx && (lastTickX - rawX) < minGapPx -> (lastTickX - minGapPx).coerceAtLeast(plotLeft + 14.dp.toPx())
+                        else -> rawX.coerceIn(plotLeft + 14.dp.toPx(), plotRight - 14.dp.toPx())
+                    }
                     drawContext.canvas.nativeCanvas.drawText(lbl, tx, tickY, xLabelPaint)
                 }
             }
@@ -607,18 +629,13 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LegendDotItem(color = ChartHistoryBlue, label = "25ημ ιστορικό")
-                    LegendDotItem(color = forecastColor, label = "+5ημ πρόβλεψη")
-                    LegendDotItem(color = forecastColor.copy(alpha = 0.35f), label = "Εύρος ±0.85 MAE")
-                }
+                LegendDotItem(color = ChartHistoryBlue, label = "25ημ ιστορικό")
+                LegendDotItem(color = forecastColor, label = "+5ημ πρόβλεψη")
+                LegendDotItem(color = forecastColor.copy(alpha = 0.45f), label = "±0.85 MAE")
             }
 
             // Bottom helper & transparency note
-val modelHorizonNote = "Άμεσο μοντέλο ${f.modelVersionLabel} έως +5μ · Σύρε ή πάτα στο γράφημα για ημερήσιες τιμές."
+            val modelHorizonNote = "Άμεσο μοντέλο ${f.modelVersionLabel} έως +5μ · Σύρε ή πάτα στο γράφημα για ημερήσιες τιμές."
             Text(
                 text = if (isEurosMode) {
                     String.format(
@@ -650,21 +667,26 @@ private fun StatMiniColumn(
     label: String,
     value: String,
     valueColor: Color,
-    alignEnd: Boolean = false
+    modifier: Modifier = Modifier,
+    alignment: Alignment.Horizontal = Alignment.Start
 ) {
     val theme = LocalFuelSenseTheme.current
-    Column(horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
+    Column(modifier = modifier, horizontalAlignment = alignment) {
         Text(
             text = label,
             color = theme.textSecondary,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Medium
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
         )
         Text(
             text = value,
             color = valueColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -675,15 +697,17 @@ private fun LegendDotItem(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(7.dp)
                 .clip(CircleShape)
                 .background(color)
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             color = theme.textSecondary,
-            fontSize = 10.sp
+            fontSize = 10.sp,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
