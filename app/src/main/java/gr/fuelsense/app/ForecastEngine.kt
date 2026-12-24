@@ -27,8 +27,6 @@ object ForecastEngine {
     private const val IMMED_CSV_URL =
         "https://raw.githubusercontent.com/iMEdD-Lab/fuel_prices_data/main/national/prices_of_petrol.csv"
 
-    private const val REMOTE_MODEL_V6_URL =
-        "https://raw.githubusercontent.com/strofakiasETF/fuelsense-gr-apk/main/app/src/main/assets/model_params-v6.json"
 
     // Official Ministry of Development daily price bulletin (optional best-effort same-day nowcast)
     private const val FUELPRICES_BULLETIN_URL =
@@ -144,33 +142,46 @@ object ForecastEngine {
     }
 
     /**
-     * Loads the freshest valid model parameters:
-     * 1) Remote auto-retrained model_params-v6.json (cached 24h locally)
-     * 2) Bundled asset model_params-v6.json (if shipped)
-     * 3) Bundled asset model_params-v5.json (guaranteed fallback)
+     * Loads or trains the freshest valid model parameters locally on-device (no public GitHub needed):
+     * 1) Local on-device trained v6 model (cached 7 days locally)
+     * 2) On-device training via OnDeviceTrainer (2 years data, Net-of-Tax ECM + Huber IRLS Ridge)
+     * 3) Fallback to previous local trained model or bundled model_params-v5.json
      */
-    private fun loadModels(context: Context, forceRemoteCheck: Boolean): LoadedModelBundle {
-        // 1. Cached remote v6 if fresh
-        if (!forceRemoteCheck && ForecastHistoryStore.isRemoteModelCacheFresh(context)) {
-            ForecastHistoryStore.loadRemoteModelJson(context)?.let { cached ->
-                runCatching { return parseModelBundle(cached) }
+    private fun loadOrTrainModels(
+        context: Context,
+        retailRaw: TreeMap<LocalDate, Double>,
+        brentRaw: TreeMap<LocalDate, Double>,
+        rbobRaw: TreeMap<LocalDate, Double>,
+        fxRaw: TreeMap<LocalDate, Double>,
+        forceRefresh: Boolean
+    ): LoadedModelBundle {
+        val cachedJson = ForecastHistoryStore.loadLocalModelJson(context)
+        val cachedBundle = cachedJson?.let { runCatching { parseModelBundle(it) }.getOrNull() }
+        val isFresh = ForecastHistoryStore.isLocalModelCacheFresh(context)
+        val latestRetailIso = retailRaw.lastKey().toString()
+
+        val shouldTrain = cachedBundle == null ||
+            !isFresh ||
+            (forceRefresh && cachedBundle.trainedUntil != latestRetailIso)
+
+        if (!shouldTrain && cachedBundle != null) {
+            return cachedBundle
+        }
+
+        // Train locally on-device using 2-year aligned data
+        runCatching {
+            val trainedJson = OnDeviceTrainer.trainModelJson(retailRaw, brentRaw, rbobRaw, fxRaw)
+            if (trainedJson != null) {
+                val parsed = parseModelBundle(trainedJson)
+                ForecastHistoryStore.saveLocalModelJson(context, trainedJson)
+                return parsed
             }
         }
 
-        // 2. Try fetching remote auto-retrained v6 model (non-blocking short timeout)
-        runCatching {
-            val remoteTxt = httpGet(REMOTE_MODEL_V6_URL, timeoutMs = 6000)
-            val parsed = parseModelBundle(remoteTxt)
-            ForecastHistoryStore.saveRemoteModelJson(context, remoteTxt)
-            return parsed
-        }
+        // Fallback 1: any previously trained local model
+        if (cachedBundle != null) return cachedBundle
 
-        // 3. Fallback to any previously cached remote v6 model
-        ForecastHistoryStore.loadRemoteModelJson(context)?.let { cached ->
-            runCatching { return parseModelBundle(cached) }
-        }
-
-        // 4. Fallback to bundled assets (v6 if present, else v5)
+        // Fallback 2: bundled assets (v6 if present, else v5)
         for (assetName in listOf("model_params-v6.json", "model_params-v5.json")) {
             runCatching {
                 val txt = context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -180,8 +191,8 @@ object ForecastEngine {
         throw IllegalStateException("Δεν βρέθηκαν παράμετροι μοντέλου")
     }
 
-    private fun fetchYahooDailyClose(symbol: String): TreeMap<LocalDate, Double> {
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=1y&interval=1d"
+    private fun fetchYahooDailyClose(symbol: String, rangeStr: String = "2y"): TreeMap<LocalDate, Double> {
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=$rangeStr&interval=1d"
         val txt = httpGet(url)
         val root = JSONObject(txt)
         val result = root.getJSONObject("chart").getJSONArray("result").getJSONObject(0)
@@ -449,17 +460,24 @@ object ForecastEngine {
             }
 
             try {
-                val bundleDef = async { loadModels(context, forceRemoteCheck = forceRefresh) }
                 val retailDef = async { fetchGreeceRetailDaily() }
-                val brentDef = async { fetchYahooDailyClose("BZ=F") }
-                val rbobDef = async { fetchYahooDailyClose("RB=F") }
-                val fxDef = async { fetchYahooDailyClose("EURUSD=X") }
+                val brentDef = async { fetchYahooDailyClose("BZ=F", "2y") }
+                val rbobDef = async { fetchYahooDailyClose("RB=F", "2y") }
+                val fxDef = async { fetchYahooDailyClose("EURUSD=X", "2y") }
 
-                val bundle = bundleDef.await()
                 val retailRaw = retailDef.await()
                 val brentRaw = brentDef.await()
                 val rbobRaw = rbobDef.await()
                 val fxRaw = fxDef.await()
+
+                val bundle = loadOrTrainModels(
+                    context = context,
+                    retailRaw = retailRaw,
+                    brentRaw = brentRaw,
+                    rbobRaw = rbobRaw,
+                    fxRaw = fxRaw,
+                    forceRefresh = forceRefresh
+                )
 
                 val diagnostics = mutableListOf<String>()
 
@@ -513,6 +531,21 @@ object ForecastEngine {
                 }
                 val tdRbobEur = List(tdDates.size) { i ->
                     rollCleaned.rbobClean[i] / (3.78541 * tdFx[i])
+                }
+
+                // Last 30 calendar days of rollover-cleaned international prices in EUR/L
+                val intlFmt = DateTimeFormatter.ofPattern("dd/MM")
+                val intlCutoff = tdDates.last().minusDays(30)
+                val intlIndices = tdDates.indices.filter { !tdDates[it].isBefore(intlCutoff) }
+                    .ifEmpty { tdDates.indices.toList().takeLast(22) }
+                val internationalPoints30d = intlIndices.map { idx ->
+                    InternationalPricePoint(
+                        dateIso = tdDates[idx].toString(),
+                        shortLabel = tdDates[idx].format(intlFmt),
+                        rbobEurPerL = tdRbobEur[idx],
+                        brentEurPerL = tdBrentEur[idx],
+                        eurUsd = tdFx[idx]
+                    )
                 }
 
                 // 4-trading-day rolling averages
@@ -825,7 +858,7 @@ object ForecastEngine {
                 }.getOrDefault(0)
                 if (modelAgeDays > 45) {
                     confScore -= 10.0
-                    diagnostics.add("Μοντέλο >45 ημ. (τρέξε Retrain)")
+                    diagnostics.add("Μοντέλο >45 ημ. (πάτα ανανέωση)")
                 }
 
                 val finalConfInt = confScore.toInt().coerceIn(20, 96)
@@ -867,7 +900,7 @@ object ForecastEngine {
                     horizons = forecasts,
                     retailDataDate = retailLastDate.format(DateTimeFormatter.ofPattern("dd/MM")),
                     retailLagDays = retailLagDays,
-                    modelVersionLabel = bundle.versionLabel,
+                    modelVersionLabel = if (bundle.versionLabel == "v6-device") "v6 (κινητό)" else bundle.versionLabel,
                     modelTrainedUntil = bundle.trainedUntil,
                     confidenceLevel = confidenceLevel,
                     confidenceScore = finalConfInt,
@@ -878,7 +911,8 @@ object ForecastEngine {
                     liveScorecard = liveScorecard,
                     refThresholdEurL = decision.refThreshold,
                     chartPoints = chartPoints,
-                    hasDirect10dModel = hasDirect10d
+                    hasDirect10dModel = hasDirect10d,
+                    internationalPoints30d = internationalPoints30d
                 )
                 lastCachedResult = res
                 lastCachedAtMs = System.currentTimeMillis()

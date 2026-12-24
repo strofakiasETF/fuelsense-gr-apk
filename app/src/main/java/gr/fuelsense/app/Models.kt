@@ -127,7 +127,8 @@ data class MarketForecastResult(
     val liveScorecard: LiveScorecard? = null,
     val refThresholdEurL: Double = 0.004,
     val chartPoints: List<PriceChartPoint> = emptyList(),
-    val hasDirect10dModel: Boolean = false
+    val hasDirect10dModel: Boolean = false,
+    val internationalPoints30d: List<InternationalPricePoint> = emptyList()
 )
 
 data class PriceChartPoint(
@@ -138,4 +139,12 @@ data class PriceChartPoint(
     val isForecast: Boolean,
     val isDirectModel: Boolean = true,
     val bandHalfWidthEur: Double = 0.0
+)
+
+data class InternationalPricePoint(
+    val dateIso: String,
+    val shortLabel: String,
+    val rbobEurPerL: Double,
+    val brentEurPerL: Double,
+    val eurUsd: Double
 )

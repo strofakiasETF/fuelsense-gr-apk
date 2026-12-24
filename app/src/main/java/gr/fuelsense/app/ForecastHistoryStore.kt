@@ -11,8 +11,8 @@ import kotlin.math.sign
 object ForecastHistoryStore {
     private const val PREFS = "fuelsense_forecast_history_v1"
     private const val KEY_FORECAST_LOG = "forecast_log_json"
-    private const val KEY_REMOTE_MODEL_JSON = "remote_model_v6_json"
-    private const val KEY_REMOTE_MODEL_AT_MS = "remote_model_v6_fetched_at_ms"
+    private const val KEY_LOCAL_MODEL_JSON = "local_trained_model_v6_json"
+    private const val KEY_LOCAL_MODEL_AT_MS = "local_trained_model_v6_trained_at_ms"
     private const val KEY_STATION_HISTORY = "station_price_history_json"
 
     private const val MAX_LOG_DAYS = 90
@@ -127,23 +127,23 @@ object ForecastHistoryStore {
         }
     }
 
-    fun isRemoteModelCacheFresh(context: Context, ttlMs: Long = 24L * 60L * 60L * 1000L): Boolean {
+    fun isLocalModelCacheFresh(context: Context, ttlMs: Long = 7L * 24L * 60L * 60L * 1000L): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val ts = prefs.getLong(KEY_REMOTE_MODEL_AT_MS, 0L)
+        val ts = prefs.getLong(KEY_LOCAL_MODEL_AT_MS, 0L)
         if (ts <= 0L) return false
         return (System.currentTimeMillis() - ts) < ttlMs
     }
 
-    fun loadRemoteModelJson(context: Context): String? {
+    fun loadLocalModelJson(context: Context): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_REMOTE_MODEL_JSON, null)?.takeIf { it.isNotBlank() }
+        return prefs.getString(KEY_LOCAL_MODEL_JSON, null)?.takeIf { it.isNotBlank() }
     }
 
-    fun saveRemoteModelJson(context: Context, jsonStr: String) {
+    fun saveLocalModelJson(context: Context, jsonStr: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(KEY_REMOTE_MODEL_JSON, jsonStr)
-            .putLong(KEY_REMOTE_MODEL_AT_MS, System.currentTimeMillis())
+            .putString(KEY_LOCAL_MODEL_JSON, jsonStr)
+            .putLong(KEY_LOCAL_MODEL_AT_MS, System.currentTimeMillis())
             .apply()
     }
 

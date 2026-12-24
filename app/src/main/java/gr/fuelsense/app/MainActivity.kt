@@ -232,7 +232,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.6.5", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.7.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -273,7 +273,7 @@ fun FuelSenseApp() {
 
                 item {
                     if (isLoading && forecast == null) {
-                        LoadingGlassCard("Υπολογισμός πρόβλεψης αγοράς & διεθνών τιμών...")
+                        LoadingGlassCard("Υπολογισμός πρόβλεψης & εκπαίδευση μοντέλου...")
                     } else {
                         forecast?.let { ForecastGlassCard(it) }
                     }
@@ -282,6 +282,12 @@ fun FuelSenseApp() {
                 forecast?.takeIf { it.error == null && it.chartPoints.size >= 20 }?.let { fc ->
                     item {
                         PriceForecastChartCard(fc)
+                    }
+                }
+
+                forecast?.takeIf { it.error == null && it.internationalPoints30d.size >= 5 }?.let { fc ->
+                    item {
+                        InternationalPriceChartCard(fc)
                     }
                 }
 
