@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -43,10 +42,34 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+
+enum class AppViewMode(
+    val storageKey: String,
+    val shortTitle: String,
+    val description: String
+) {
+    SIMPLE(
+        storageKey = "simple",
+        shortTitle = "Απλή",
+        description = "Μόνο τα βασικά: συμβουλή, πρόβλεψη ημερών, ρεζερβουάρ & πρατήρια"
+    ),
+    FULL(
+        storageKey = "full",
+        shortTitle = "Πλήρης",
+        description = "Όλα τα γραφήματα, διεθνείς τιμές, δείκτες & αναλυτικά στοιχεία"
+    );
+
+    companion object {
+        fun fromKey(raw: String?): AppViewMode {
+            return entries.firstOrNull { it.storageKey == raw } ?: SIMPLE
+        }
+    }
+}
 
 enum class FuelSenseThemeId(
     val storageKey: String,
@@ -57,7 +80,7 @@ enum class FuelSenseThemeId(
     LIQUID_GLASS_MIDNIGHT(
         storageKey = "liquid_glass_midnight",
         displayName = "Liquid Glass Midnight",
-        subtitle = "Βαθύ νυχτερινό γυαλί iOS 27 με παγωμένες κυανές αντανακλάσεις",
+        subtitle = "Βαθύ νυχτερινό γυαλί με παγωμένες κυανές αντανακλάσεις",
         tag = "DEFAULT"
     ),
     PORCELAIN_FROST_DAY(
@@ -283,6 +306,7 @@ val LocalFuelSenseTheme = staticCompositionLocalOf {
 object ThemeStore {
     private const val PREFS = "fuelsense_prefs_v1"
     private const val KEY_THEME_ID = "selected_theme_id"
+    private const val KEY_VIEW_MODE = "selected_view_mode"
 
     fun loadThemeId(context: Context): FuelSenseThemeId {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -292,6 +316,16 @@ object ThemeStore {
     fun saveThemeId(context: Context, id: FuelSenseThemeId) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_THEME_ID, id.storageKey).apply()
+    }
+
+    fun loadViewMode(context: Context): AppViewMode {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return AppViewMode.fromKey(prefs.getString(KEY_VIEW_MODE, null))
+    }
+
+    fun saveViewMode(context: Context, mode: AppViewMode) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_VIEW_MODE, mode.storageKey).apply()
     }
 }
 
@@ -346,9 +380,11 @@ fun FuelSenseAmbientBackground(
 }
 
 @Composable
-fun ThemePickerDialog(
-    selectedId: FuelSenseThemeId,
-    onSelect: (FuelSenseThemeId) -> Unit,
+fun SettingsDialog(
+    selectedViewMode: AppViewMode,
+    onSelectViewMode: (AppViewMode) -> Unit,
+    selectedThemeId: FuelSenseThemeId,
+    onSelectTheme: (FuelSenseThemeId) -> Unit,
     onDismiss: () -> Unit
 ) {
     val activeTheme = LocalFuelSenseTheme.current
@@ -360,7 +396,7 @@ fun ThemePickerDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .fillMaxHeight(0.84f),
+                .fillMaxHeight(0.88f),
             shape = RoundedCornerShape(24.dp),
             color = activeTheme.dialogBg,
             border = BorderStroke(1.dp, activeTheme.cardBorder)
@@ -374,7 +410,8 @@ fun ThemePickerDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Box(
                             modifier = Modifier
@@ -392,13 +429,13 @@ fun ThemePickerDialog(
                         }
                         Column {
                             Text(
-                                text = "Εμφάνιση & Θέμα",
+                                text = "Ρυθμίσεις",
                                 color = activeTheme.textPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Επίλεξε ένα από τα 5 iOS 27 στυλ · Άμεση αλλαγή",
+                                text = "Τρόπος προβολής & θέμα εμφάνισης",
                                 color = activeTheme.textSecondary,
                                 fontSize = 11.sp
                             )
@@ -420,14 +457,113 @@ fun ThemePickerDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Section 1: View Mode (Simple vs Full)
+                    item {
+                        Text(
+                            text = "ΤΡΟΠΟΣ ΠΡΟΒΟΛΗΣ",
+                            color = activeTheme.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppViewMode.entries.forEach { mode ->
+                                val isSelected = mode == selectedViewMode
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onSelectViewMode(mode) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSelected) {
+                                        activeTheme.accentPrimary.copy(alpha = 0.15f)
+                                    } else {
+                                        activeTheme.cardBg
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) activeTheme.accentPrimary else activeTheme.cardBorder
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = mode.shortTitle,
+                                                color = if (isSelected) activeTheme.accentPrimary else activeTheme.textPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) activeTheme.accentPrimary else Color.Transparent
+                                                    )
+                                                    .border(
+                                                        width = 1.5.dp,
+                                                        color = if (isSelected) activeTheme.accentPrimary else activeTheme.cardBorder,
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = activeTheme.onAccent,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = mode.description,
+                                            color = activeTheme.textSecondary,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "ΘΕΜΑ ΕΜΦΑΝΙΣΗΣ",
+                            color = activeTheme.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
+                    // Section 2: 5 Themes with guaranteed non-truncating badges
                     items(FuelSenseThemeId.entries) { itemId ->
                         val preview = FuelSenseThemes.paletteFor(itemId)
-                        val isSelected = itemId == selectedId
+                        val isSelected = itemId == selectedThemeId
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { onSelect(itemId) },
+                                .clickable { onSelectTheme(itemId) },
                             shape = RoundedCornerShape(16.dp),
                             color = if (isSelected) {
                                 activeTheme.accentPrimary.copy(alpha = 0.14f)
@@ -446,40 +582,38 @@ fun ThemePickerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Mini visual swatch preview
                                 ThemeMiniPreviewSwatch(preview)
 
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Text(
+                                        text = itemId.displayName,
+                                        color = activeTheme.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(preview.accentPrimary.copy(alpha = 0.20f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = itemId.displayName,
-                                            color = activeTheme.textPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = itemId.tag,
+                                            color = if (activeTheme.isLight && !preview.isLight) {
+                                                activeTheme.accentPrimary
+                                            } else {
+                                                preview.accentPrimary
+                                            },
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(preview.accentPrimary.copy(alpha = 0.20f))
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                text = itemId.tag,
-                                                color = if (activeTheme.isLight && !preview.isLight) {
-                                                    activeTheme.accentPrimary
-                                                } else {
-                                                    preview.accentPrimary
-                                                },
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
                                     }
                                     Text(
                                         text = itemId.subtitle,
@@ -527,7 +661,7 @@ fun ThemePickerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Η επιλογή αποθηκεύεται αυτόματα στη συσκευή σου",
+                        text = "Οι επιλογές αποθηκεύονται αυτόματα στη συσκευή σου",
                         color = activeTheme.textSecondary,
                         fontSize = 10.sp,
                         lineHeight = 13.sp,
@@ -574,7 +708,6 @@ private fun ThemeMiniPreviewSwatch(preview: FuelSenseThemePalette) {
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Top mini pill card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -594,7 +727,6 @@ private fun ThemeMiniPreviewSwatch(preview: FuelSenseThemePalette) {
             }
 
             if (preview.isBentoLayout) {
-                // 2x2 Bento mini grid
                 Row(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -638,7 +770,6 @@ private fun ThemeMiniPreviewSwatch(preview: FuelSenseThemePalette) {
                     )
                 }
             } else {
-                // Mini chart card + accent dots
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

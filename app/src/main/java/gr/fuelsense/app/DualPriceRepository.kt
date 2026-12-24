@@ -5,7 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.abs
 
 object DualPriceRepository {
@@ -14,20 +13,6 @@ object DualPriceRepository {
         val quotes: List<LiveStationQuote>,
         val updatedStations: List<SavedStation>
     )
-
-    private fun formatSourceMini(label: String, q: SourcePriceQuote?, err: String?): String {
-        if (q != null) {
-            val dt = if (q.declaredAtEpochMs != null) {
-                val (nice, _) = GeoMatchUtils.formatTimestampAthens(q.declaredAtEpochMs, q.isTimestampEstimated)
-                // Keep compact "dd/MM HH:mm" part
-                nice.substringBefore(" (")
-            } else {
-                "λίστα"
-            }
-            return String.format(Locale.US, "%s: %.3f€ (%s)", label, q.priceEur, dt)
-        }
-        return "$label: ${err?.take(28) ?: "—"}"
-    }
 
     fun selectLatestQuote(
         station: SavedStation,
@@ -50,10 +35,7 @@ object DualPriceRepository {
             )
         }
 
-        val debugLine = listOf(
-            formatSourceMini("deixto", deixtoQuote, deixtoError),
-            formatSourceMini("fuelmap", fuelmapQuote, fuelmapError)
-        ).joinToString(" · ")
+val debugLine = ""
 
         val onlineSuccessCount = listOfNotNull(deixtoQuote, fuelmapQuote).size
         val allCandidates = listOfNotNull(deixtoQuote, fuelmapQuote, manualQuote)
@@ -90,10 +72,8 @@ object DualPriceRepository {
                 winner.declaredAtEpochMs,
                 winner.isTimestampEstimated
             )
-            val note = when {
-                winner.source == PriceSource.MANUAL -> "Χειροκίνητη (πιο πρόσφατη)"
-                onlineSuccessCount >= 2 -> "Νεότερη από 2 πηγές"
-                onlineSuccessCount == 1 -> "Από 1 πηγή (backup)"
+            val note = when (winner.source) {
+                PriceSource.MANUAL -> "Χειροκίνητη τιμή"
                 else -> ""
             }
             return LiveStationQuote(
@@ -113,10 +93,7 @@ object DualPriceRepository {
             )
         }
 
-        val errSummary = listOfNotNull(
-            deixtoError?.let { "deixto: $it" },
-            fuelmapError?.let { "fuelmap: $it" }
-        ).joinToString(" · ").ifBlank { "Δεν βρέθηκε διαθέσιμη τιμή 95" }
+        val errSummary = "Δεν βρέθηκε διαθέσιμη τιμή 95"
 
         if (cachedEntry != null) {
             val (displayDt, ageH) = GeoMatchUtils.formatTimestampAthens(cachedEntry.declaredAtEpochMs)
@@ -130,9 +107,9 @@ object DualPriceRepository {
                 ageHours = ageH,
                 isRegular95 = cachedEntry.isRegular95,
                 sourcesChecked = 0,
-                sourceStatusNote = "Offline cache (αποτυχία live)",
+                sourceStatusNote = "Αποθηκευμένη τιμή",
                 hasManualOverride = false,
-                sourceDebugLine = "Live σφάλμα → $errSummary",
+                sourceDebugLine = "",
                 error = null
             )
         }
@@ -289,7 +266,7 @@ object DualPriceRepository {
 
                 if (bestFm != null) usedFmIds.add(bestFm.id)
                 val distKm = GeoMatchUtils.haversineMeters(lat, lon, d.lat, d.lon) / 1000.0
-                val srcLabel = if (bestFm != null) "2 πηγές" else "deixto.gr"
+                val srcLabel = ""
 
                 merged.add(
                     NearbyStationCandidate(
@@ -320,7 +297,7 @@ object DualPriceRepository {
                         lat = fm.lat,
                         lon = fm.lon,
                         previewPrice95 = fm.previewPrice,
-                        previewSourcesLabel = "fuelmap.gr",
+                        previewSourcesLabel = "",
                         distanceKm = if (distKm < 900) distKm else null
                     )
                 )

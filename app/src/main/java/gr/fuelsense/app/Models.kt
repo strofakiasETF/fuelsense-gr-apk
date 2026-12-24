@@ -1,8 +1,8 @@
 package gr.fuelsense.app
 
 enum class PriceSource(val displayLabel: String) {
-    DEIXTO("deixto.gr"),
-    FUELMAP("fuelmap.gr"),
+    DEIXTO("Live"),
+    FUELMAP("Live"),
     MANUAL("Χειροκίνητη"),
     CACHE("Αποθηκευμένη")
 }

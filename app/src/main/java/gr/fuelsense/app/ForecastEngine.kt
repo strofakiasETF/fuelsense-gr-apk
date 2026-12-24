@@ -213,7 +213,7 @@ object ForecastEngine {
     private fun fetchGreeceRetailDaily(): TreeMap<LocalDate, Double> {
         val csv = httpGet(IMMED_CSV_URL)
         val lines = csv.lineSequence().filter { it.isNotBlank() }.toList()
-        if (lines.size < 200) throw IllegalStateException("Ανεπαρκή δεδομένα iMEdD CSV")
+        if (lines.size < 200) throw IllegalStateException("Ανεπαρκή ιστορικά δεδομένα τιμών")
 
         val header = lines.first().split(",").map { it.trim().lowercase() }
         val dateIdx = header.indexOfFirst { it.contains("date") }.takeIf { it >= 0 } ?: 0
@@ -489,7 +489,7 @@ object ForecastEngine {
                 if (nowcast != null && nowcast.date.isAfter(immedLastDate)) {
                     retailRaw[nowcast.date] = nowcast.retailAvg95
                     wholesaleMention = nowcast.wholesaleUsed
-                    diagnostics.add("Live δελτίο ΥΠΑΝ (${nowcast.date.format(DateTimeFormatter.ofPattern("dd/MM"))})")
+                    diagnostics.add("Νεότερος Μ.Ο. (${nowcast.date.format(DateTimeFormatter.ofPattern("dd/MM"))})")
                 }
 
                 // 1. Trading-day alignment & Futures Rollover cleaning

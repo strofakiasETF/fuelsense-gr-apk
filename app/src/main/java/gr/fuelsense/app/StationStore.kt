@@ -13,6 +13,8 @@ object StationStore {
     private const val KEY_MANUAL_QUOTES = "manual_quotes_json"
     private const val KEY_CACHED_QUOTES = "cached_quotes_json"
 
+    const val MAX_STATIONS = 15
+
     val DEFAULT_STATIONS: List<SavedStation> = emptyList()
 
     fun loadTankLiters(context: Context): Double {
@@ -60,7 +62,7 @@ object StationStore {
 
     fun saveStations(context: Context, stations: List<SavedStation>) {
         val arr = JSONArray()
-        stations.forEach { st ->
+        stations.take(MAX_STATIONS).forEach { st ->
             arr.put(
                 JSONObject().apply {
                     put("id", st.id)
