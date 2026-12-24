@@ -90,7 +90,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
     val minVal = points.minOf { valueOf(it) }
     val maxVal = points.maxOf { valueOf(it) }
 
-    val deltaThreshold = if (isRbob) 0.008 else 1.2
+    val deltaThreshold = if (isRbob) 0.001 else 0.10
     val deltaColor = when {
         delta30d <= -deltaThreshold -> IntlGreen
         delta30d >= deltaThreshold -> IntlRed
@@ -165,7 +165,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                 val activeVal = valueOf(activePoint)
                 val ptDelta = activeVal - firstVal
                 val ptDeltaPct = if (firstVal > 0.0) (ptDelta / firstVal) * 100.0 else 0.0
-                val ptThreshold = if (isRbob) 0.005 else 0.8
+                val ptThreshold = if (isRbob) 0.001 else 0.10
                 val ptDeltaColor = when {
                     ptDelta <= -ptThreshold -> IntlGreen
                     ptDelta >= ptThreshold -> IntlRed

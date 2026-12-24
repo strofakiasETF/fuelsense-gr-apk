@@ -307,7 +307,7 @@ fun FuelSenseApp(
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.10.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.11.0", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -558,7 +558,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.10.0",
+            versionLabel = "v2.11.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -607,8 +607,9 @@ private fun FillAmountBar(
     onSelect: (FillSelection) -> Unit
 ) {
     val theme = LocalFuelSenseTheme.current
-    val options = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0)
-    val chipCorner = if (theme.isBentoLayout) 12.dp else 10.dp
+    val literOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0)
+    val euroOptions = listOf(20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0)
+    val chipCorner = if (theme.isBentoLayout) 11.dp else 9.dp
     val isLitersMode = selection.mode == FillInputMode.LITERS
     val isEurosMode = selection.mode == FillInputMode.EUROS
 
@@ -616,7 +617,7 @@ private fun FillAmountBar(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Row 1: Tank volume in Liters (20-70L)
+        // Row 1: Tank volume in Liters (20-80L in 1 row)
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = if (isLitersMode) "Ποσότητα ρεζερβουάρ (${selection.liters.toInt()}L):" else "Ποσότητα ρεζερβουάρ (λίτρα):",
@@ -626,10 +627,10 @@ private fun FillAmountBar(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                options.forEach { liters ->
+                literOptions.forEach { liters ->
                     val active = isLitersMode && liters == selection.liters
                     Surface(
                         shape = RoundedCornerShape(chipCorner),
@@ -649,7 +650,7 @@ private fun FillAmountBar(
                             Text(
                                 text = "${liters.toInt()}L",
                                 color = if (active) AccentBlue else TextSecondary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false
@@ -660,27 +661,28 @@ private fun FillAmountBar(
             }
         }
 
-        // Row 2: Fill budget in Euros (20-70€)
+        // Row 2: Fill budget in Euros (20-100€ in 1 row)
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 text = if (isEurosMode) "ή Ποσό γεμίσματος (${selection.euros.toInt()}€):" else "ή Ποσό γεμίσματος (€):",
-                color = if (isEurosMode) AccentGreen else TextSecondary,
+                color = if (isEurosMode) AccentBlue else TextSecondary,
                 fontSize = 12.sp,
                 fontWeight = if (isEurosMode) FontWeight.SemiBold else FontWeight.Medium
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                options.forEach { euros ->
+                euroOptions.forEach { euros ->
                     val active = isEurosMode && euros == selection.euros
+                    val isThreeDigit = euros >= 100.0
                     Surface(
                         shape = RoundedCornerShape(chipCorner),
-                        color = if (active) AccentGreen.copy(alpha = 0.20f) else GlassCard,
-                        border = BorderStroke(1.dp, if (active) AccentGreen else GlassBorder),
+                        color = if (active) AccentBlue.copy(alpha = 0.22f) else GlassCard,
+                        border = BorderStroke(1.dp, if (active) AccentBlue else GlassBorder),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (isThreeDigit) 1.24f else 1f)
                             .clip(RoundedCornerShape(chipCorner))
                             .clickable {
                                 onSelect(selection.copy(mode = FillInputMode.EUROS, euros = euros))
@@ -692,8 +694,8 @@ private fun FillAmountBar(
                         ) {
                             Text(
                                 text = "${euros.toInt()}€",
-                                color = if (active) AccentGreen else TextSecondary,
-                                fontSize = 12.sp,
+                                color = if (active) AccentBlue else TextSecondary,
+                                fontSize = if (isThreeDigit) 9.5.sp else 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false
@@ -714,7 +716,7 @@ private fun SimpleForecastGlassCard(
     val theme = LocalFuelSenseTheme.current
     val badgeColor = when (f.overallSignal) {
         ForecastSignal.WAIT -> AccentGreen
-        ForecastSignal.FILL_NOW -> AccentAmber
+        ForecastSignal.FILL_NOW -> AccentRed
         ForecastSignal.NEUTRAL -> AccentBlue
     }
 
@@ -850,13 +852,18 @@ private fun SimpleForecastGlassCard(
                                                 fontSize = 13.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
+                                            val numColor = when {
+                                                h.deltaEurPerL <= -0.0005 -> AccentGreen
+                                                h.deltaEurPerL >= 0.0005 -> AccentRed
+                                                else -> TextSecondary
+                                            }
                                             Text(
                                                 text = if (isEurosMode) {
                                                     String.format(Locale.US, "%+.2fL / %d€", h.deltaLitersForBudget, f.fillBudgetEur.toInt())
                                                 } else {
                                                     String.format(Locale.US, "%+.2f€ / %dL", h.deltaForTankEur, f.tankLiters.toInt())
                                                 },
-                                                color = dColor.copy(alpha = 0.9f),
+                                                color = numColor.copy(alpha = 0.92f),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -920,7 +927,7 @@ private fun SimpleForecastGlassCard(
 private fun ForecastGlassCard(f: MarketForecastResult) {
     val badgeColor = when (f.overallSignal) {
         ForecastSignal.WAIT -> AccentGreen
-        ForecastSignal.FILL_NOW -> AccentAmber
+        ForecastSignal.FILL_NOW -> AccentRed
         ForecastSignal.NEUTRAL -> AccentBlue
     }
     val confColor = when (f.confidenceLevel) {
@@ -998,8 +1005,8 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                             ) {
                                 pair.forEach { h ->
                                     val dColor = when {
-                                        h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
-                                        h.deltaEurPerL >= h.thresholdEurL -> AccentRed
+                                        h.deltaEurPerL <= -0.0005 -> AccentGreen
+                                        h.deltaEurPerL >= 0.0005 -> AccentRed
                                         else -> TextSecondary
                                     }
                                     Surface(
@@ -1059,8 +1066,8 @@ private fun ForecastGlassCard(f: MarketForecastResult) {
                 } else {
                     f.horizons.forEach { h ->
                         val dColor = when {
-                            h.deltaEurPerL <= -h.thresholdEurL -> AccentGreen
-                            h.deltaEurPerL >= h.thresholdEurL -> AccentRed
+                            h.deltaEurPerL <= -0.0005 -> AccentGreen
+                            h.deltaEurPerL >= 0.0005 -> AccentRed
                             else -> TextSecondary
                         }
                         Row(
@@ -1335,14 +1342,16 @@ private fun StationGlassCard(
 
             if (quote.priceEur != null) {
                 val diffFromCheapestPerL = if (cheapestPrice != null) (quote.priceEur - cheapestPrice) else 0.0
+                val hasLoss: Boolean
                 val diffText = if (fillSelection.mode == FillInputMode.EUROS) {
                     val budget = fillSelection.euros
                     val litersReceived = if (quote.priceEur > 0.0) budget / quote.priceEur else 0.0
                     val maxLiters = if (cheapestPrice != null && cheapestPrice > 0.0) budget / cheapestPrice else litersReceived
                     val litersLost = (maxLiters - litersReceived).coerceAtLeast(0.0)
+                    hasLoss = !isCheapest && litersLost >= 0.01
                     when {
                         isCheapest -> String.format(Locale.US, "Φθηνότερο · %d€ = %.2fL", budget.toInt(), litersReceived)
-                        litersLost >= 0.01 -> String.format(
+                        hasLoss -> String.format(
                             Locale.US,
                             "%d€ = %.2fL (-%.2fL λιγότερα)",
                             budget.toInt(),
@@ -1355,18 +1364,25 @@ private fun StationGlassCard(
                     val liters = fillSelection.liters
                     val tankCost = quote.priceEur * liters
                     val diffFromCheapest = diffFromCheapestPerL * liters
-                    if (isCheapest) {
-                        "Φθηνότερο · ${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
-                    } else {
-                        "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)} (+${String.format(Locale.US, "%.2f€", diffFromCheapest)} ακριβότερο)"
+                    hasLoss = !isCheapest && diffFromCheapest >= 0.01
+                    when {
+                        isCheapest -> "Φθηνότερο · ${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
+                        hasLoss -> "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)} (+${String.format(Locale.US, "%.2f€", diffFromCheapest)} ακριβότερο)"
+                        else -> "${liters.toInt()}L = ${String.format(Locale.US, "%.2f€", tankCost)}"
                     }
+                }
+
+                val diffLineColor = when {
+                    isCheapest -> AccentGreen
+                    hasLoss -> AccentRed
+                    else -> TextSecondary
                 }
 
                 Text(
                     text = diffText,
-                    color = if (isCheapest) AccentGreen else TextSecondary,
+                    color = diffLineColor,
                     fontSize = 12.sp,
-                    fontWeight = if (isCheapest) FontWeight.Medium else FontWeight.Normal
+                    fontWeight = if (isCheapest || hasLoss) FontWeight.Medium else FontWeight.Normal
                 )
 
                 // Έξυπνες ενδείξεις ανά πρατήριο (μόνο στην Πλήρη προβολή για να μένει καθαρή η Απλή)
@@ -1381,7 +1397,7 @@ private fun StationGlassCard(
                         isCompetitive && risingMarket && (ageH ?: 0.0) >= 24.0 -> {
                             Text(
                                 text = "Ευκαιρία: παλιά τιμή (>24ώ) ενώ η αγορά ανεβαίνει — πρόλαβέ την σήμερα.",
-                                color = AccentAmber,
+                                color = AccentGreen,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1393,7 +1409,7 @@ private fun StationGlassCard(
                                     "Προσοχή: ανέβασε ήδη +%.3f€/L πρόσφατα (πιθανόν προεξόφλησε την άνοδο).",
                                     recentPriceJumpEur!!
                                 ),
-                                color = AccentBlue,
+                                color = AccentRed,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )

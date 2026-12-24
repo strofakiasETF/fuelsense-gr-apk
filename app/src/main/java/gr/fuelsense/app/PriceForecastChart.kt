@@ -94,7 +94,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
 
     val forecastColor = when {
         delta10d <= -0.004 -> ChartGreen
-        delta10d >= 0.004 -> ChartAmber
+        delta10d >= 0.004 -> ChartRed
         else -> ChartPurple
     }
 
@@ -148,7 +148,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         )
                     }
                 } else {
-                    val tagColor = if (delta10d <= -0.004) ChartGreen else if (delta10d >= 0.004) ChartRed else ChartTextSecondary
+                    val tagColor = if (delta10d <= -0.001) ChartGreen else if (delta10d >= 0.001) ChartRed else ChartTextSecondary
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -179,8 +179,8 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
                         (f.fillBudgetEur / activePoint.priceEur) - (f.fillBudgetEur / todayPoint.priceEur)
                     } else 0.0
                     val diffColor = when {
-                        diffVsToday <= -0.002 -> ChartGreen
-                        diffVsToday >= 0.002 -> ChartRed
+                        diffVsToday <= -0.001 -> ChartGreen
+                        diffVsToday >= 0.001 -> ChartRed
                         else -> ChartTextSecondary
                     }
                     val kindLabel = when {
