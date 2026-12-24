@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -390,23 +391,32 @@ fun AppInfoDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Μηδενική συλλογή προσωπικών δεδομένων",
                         color = InfoTextSecondary.copy(alpha = 0.85f),
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        modifier = Modifier.weight(1f)
                     )
                     Button(
                         onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = InfoBlue,
                             contentColor = Color(0xFF08101E)
                         ),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Κλείσιμο", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Κλείσιμο",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

@@ -234,7 +234,7 @@ fun FuelSenseApp() {
                                         .background(AccentBlue.copy(alpha = 0.16f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text("v2.7.2", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("v2.7.3", fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Text(
@@ -432,7 +432,7 @@ fun FuelSenseApp() {
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.7.2",
+            versionLabel = "v2.7.3",
             onDismiss = { showInfoDialog = false }
         )
     }
