@@ -476,11 +476,12 @@ object ForecastEngine {
         fillSelection: FillSelection,
         refPriceEur: Double,
         confidenceLevel: ConfidenceLevel,
-        cheapestStationPriceEur: Double? = null,
+        @Suppress("UNUSED_PARAMETER") cheapestStationPriceEur: Double? = null,
         retailLagDays: Int = 0
     ): HeadlineDecision {
         val f2 = horizons.firstOrNull { it.horizonDays == 2 }
         val f3 = horizons.firstOrNull { it.horizonDays == 3 }
+        val f5 = horizons.firstOrNull { it.horizonDays == 5 }
         val refDelta = when {
             f2 != null && f3 != null -> {
                 val ratio2 = abs(f2.deltaEurPerL) / max(f2.thresholdEurL, 0.001)
@@ -501,24 +502,15 @@ object ForecastEngine {
         val gainEur = abs(refDelta.deltaForTankEur)
         val gainLiters = abs(refDelta.deltaLitersForBudget)
 
-        // Station-aware adjustment (#1): compare expected market drop against discount already captured
-        // by the user's cheapest station relative to the national average.
-        val stationDiscountEurL = if (cheapestStationPriceEur != null && cheapestStationPriceEur in 0.80..3.50 && refPriceEur > 0.50) {
-            (refPriceEur - cheapestStationPriceEur).coerceAtLeast(0.0)
-        } else {
-            0.0
-        }
-        val isPredictedDrop = refDelta.deltaEurPerL < 0.0
-        val waitAlreadyBeatenByStation = isPredictedDrop &&
-            stationDiscountEurL >= 0.030 &&
-            abs(refDelta.deltaEurPerL) < (stationDiscountEurL * 0.65)
-
         val exceedsThreshold = abs(refDelta.deltaEurPerL) >= effectiveThreshold && gainEur >= minTankGainEur
+        val isMildDrop = refDelta.deltaEurPerL <= -0.001 ||
+            (refDelta.deltaEurPerL <= 0.0 && f5 != null && f5.deltaEurPerL <= -0.003)
 
+        // Decision invariant: "ΒΑΛΕ ΣΗΜΕΡΑ" (FILL_NOW) is ONLY emitted when prices are predicted to rise.
+        // A station's static discount below the national average never overrides a falling market.
         val overall = when {
             horizonsConflict && abs(refDelta.deltaEurPerL) < effectiveThreshold * 1.6 -> ForecastSignal.NEUTRAL
             confidenceLevel == ConfidenceLevel.LOW && abs(refDelta.deltaEurPerL) < effectiveThreshold * 1.5 -> ForecastSignal.NEUTRAL
-            waitAlreadyBeatenByStation -> ForecastSignal.NEUTRAL
             !exceedsThreshold -> ForecastSignal.NEUTRAL
             refDelta.deltaEurPerL < 0.0 -> ForecastSignal.WAIT
             else -> ForecastSignal.FILL_NOW
@@ -529,15 +521,15 @@ object ForecastEngine {
             ForecastSignal.WAIT -> {
                 val actionTitle = if (refDelta.horizonDays == 1) "ΒΑΛΕ ΑΥΡΙΟ" else "ΒΑΛΕ ΣΕ ${refDelta.horizonDays} ΜΕΡΕΣ"
                 actionTitle to if (isEurosMode) {
-                String.format(
-                    Locale.US,
-                    "Αναμενόμενη πτώση %.2f%% — παίρνεις +%.2fL παραπάνω (~%.2f€) στα %d€",
-                    abs(refDelta.deltaPct), gainLiters, gainEur, fillSelection.euros.toInt()
-                )
-            } else {
-                "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
+                    String.format(
+                        Locale.US,
+                        "Αναμενόμενη πτώση %.2f%% — παίρνεις +%.2fL παραπάνω (~%.2f€) στα %d€",
+                        abs(refDelta.deltaPct), gainLiters, gainEur, fillSelection.euros.toInt()
+                    )
+                } else {
+                    "Αναμενόμενη πτώση ${String.format(Locale.US, "%.2f", abs(refDelta.deltaPct))}% — κερδίζεις ~${String.format(Locale.US, "%.2f", gainEur)}€ στα ${fillSelection.liters.toInt()}L"
+                }
             }
-                        }
             ForecastSignal.FILL_NOW -> "ΒΑΛΕ ΣΗΜΕΡΑ" to if (isEurosMode) {
                 String.format(
                     Locale.US,
@@ -549,13 +541,27 @@ object ForecastEngine {
             }
             ForecastSignal.NEUTRAL -> {
                 when {
-                    waitAlreadyBeatenByStation -> "ΒΑΛΕ ΣΗΜΕΡΑ" to String.format(
-                        Locale.US,
-                        "Το φθηνότερο πρατήριό σου είναι ήδη %.3f€/L κάτω από τον Μ.Ο. — συμφέρει να βάλεις σήμερα",
-                        stationDiscountEurL
-                    )
-                    horizonsConflict -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Μικτά σήματα — δεν ξεχωρίζει μέρα, βάλε σήμερα ή όποτε σε βολεύει στο φθηνότερο πρατήριο"
+                    horizonsConflict -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Μικτά σήματα — δεν ξεχωρίζει μέρα, βάλε όποτε σε βολεύει στο φθηνότερο πρατήριο"
                     confidenceLevel == ConfidenceLevel.LOW -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Χαμηλή βεβαιότητα αγοράς — δεν αξίζει να περιμένεις, βάλε στο φθηνότερο πρατήριο"
+                    isMildDrop -> {
+                        val mildRef = if (abs(refDelta.deltaEurPerL) >= 0.001) refDelta else (f5 ?: refDelta)
+                        val mildEur = abs(mildRef.deltaForTankEur)
+                        val mildLiters = abs(mildRef.deltaLitersForBudget)
+                        val mildSub = if (isEurosMode) {
+                            String.format(
+                                Locale.US,
+                                "Μικρή επιπλέον πτώση (~%.2f€ / +%.2fL στα %d€) — μικρό όφελος αναμονής, βάλε όποτε σε βολεύει",
+                                mildEur, mildLiters, fillSelection.euros.toInt()
+                            )
+                        } else {
+                            String.format(
+                                Locale.US,
+                                "Μικρή επιπλέον πτώση (~%.2f€ στα %dL) — μικρό όφελος αναμονής, βάλε όποτε σε βολεύει",
+                                mildEur, fillSelection.liters.toInt()
+                            )
+                        }
+                        "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to mildSub
+                    }
                     else -> "ΒΑΛΕ ΟΠΟΤΕ ΘΕΣ" to "Σταθερές τιμές (<${String.format(Locale.US, "%.3f", effectiveThreshold)} €/L) — ίδια τιμή σήμερα και τις επόμενες μέρες"
                 }
             }
