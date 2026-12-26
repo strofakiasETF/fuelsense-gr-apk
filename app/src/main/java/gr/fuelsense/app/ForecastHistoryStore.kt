@@ -128,12 +128,11 @@ object ForecastHistoryStore {
                 } else {
                     baseRet
                 }
-                val actualTarget = retailRaw[targetDate]
-                    ?: retailRaw[targetDate.plusDays(1)]
-                    ?: run {
-                        pendingCount++
-                        continue
-                    }
+                val actualTarget = retailRaw[targetDate] ?: retailRaw[targetDate.plusDays(1)]
+                if (actualTarget == null) {
+                    pendingCount++
+                    continue
+                }
 
                 val actualDelta = actualTarget - actualBase
                 val absErr = abs(actualDelta - pred)
