@@ -10,8 +10,12 @@ object StationStore {
     private const val PREFS = "fuelsense_prefs_v1"
     private const val KEY_STATIONS = "saved_stations_json"
     private const val KEY_TANK_LITERS = "tank_liters"
+    private const val KEY_FILL_EUROS = "fill_euros"
+    private const val KEY_FILL_MODE = "fill_mode"
     private const val KEY_MANUAL_QUOTES = "manual_quotes_json"
     private const val KEY_CACHED_QUOTES = "cached_quotes_json"
+
+    const val MAX_STATIONS = 15
 
     val DEFAULT_STATIONS: List<SavedStation> = emptyList()
 
@@ -24,6 +28,23 @@ object StationStore {
     fun saveTankLiters(context: Context, liters: Double) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putFloat(KEY_TANK_LITERS, liters.toFloat()).apply()
+    }
+
+    fun loadFillSelection(context: Context): FillSelection {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val liters = prefs.getFloat(KEY_TANK_LITERS, 30.0f).toDouble().coerceIn(5.0, 120.0)
+        val euros = prefs.getFloat(KEY_FILL_EUROS, 30.0f).toDouble().coerceIn(5.0, 200.0)
+        val mode = FillInputMode.fromKey(prefs.getString(KEY_FILL_MODE, null))
+        return FillSelection(mode = mode, liters = liters, euros = euros)
+    }
+
+    fun saveFillSelection(context: Context, selection: FillSelection) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_FILL_MODE, selection.mode.storageKey)
+            .putFloat(KEY_TANK_LITERS, selection.liters.toFloat())
+            .putFloat(KEY_FILL_EUROS, selection.euros.toFloat())
+            .apply()
     }
 
     fun loadStations(context: Context): List<SavedStation> {
@@ -60,7 +81,7 @@ object StationStore {
 
     fun saveStations(context: Context, stations: List<SavedStation>) {
         val arr = JSONArray()
-        stations.forEach { st ->
+        stations.take(MAX_STATIONS).forEach { st ->
             arr.put(
                 JSONObject().apply {
                     put("id", st.id)

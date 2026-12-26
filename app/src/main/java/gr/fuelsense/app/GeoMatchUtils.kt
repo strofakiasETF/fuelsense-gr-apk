@@ -4,7 +4,6 @@ import java.text.Normalizer
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.cos
@@ -18,7 +17,6 @@ import kotlin.math.tan
 
 object GeoMatchUtils {
     val ATHENS_ZONE: ZoneId = ZoneId.of("Europe/Athens")
-    private val DISPLAY_DT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM HH:mm")
 
     private val STRICT_PREMIUM_WORDS = listOf(
         "ultimate", "v-power", "vpower", "racing", "action",
@@ -118,8 +116,44 @@ object GeoMatchUtils {
         }
     }
 
+    private val ADDRESS_STOPWORDS = setOf(
+        "ΛΕΩΦ", "ΛΕΩΦΟΡΟΣ", "ΛΕΩΦΟΡΟΥ", "ΟΔΟΣ", "ΟΔΟΥ", "ΠΛΑΤΕΙΑ",
+        "ΑΘΗΝΑ", "ΑΘΗΝΩΝ", "ΑΤΤΙΚΗ", "ΑΤΤΙΚΗΣ", "ΔΗΜΟΣ", "ΔΗΜΟΥ",
+        "ΚΑΙ", "ΤΗΣ", "ΤΟΥ", "ΤΩΝ", "ΣΤΗ", "ΣΤΟΝ", "ΝΕΑ", "ΝΕΑΣ",
+        "ΠΑΛΑΙΑ", "ΕΘΝΙΚΗ", "ΕΘΝΙΚΗΣ", "ΠΕΡΙΦΕΡΕΙΑΚΗ", "ΠΡΑΤΗΡΙΟ",
+        "ΑΡ", "ΤΚ", "ΧΛΜ", "ΘΕΣΗ", "ΠΕΡΙΟΧΗ", "ΚΟΜΒΟΣ", "ΓΕΦΥΡΑ",
+        "ΕΝΑΝΤΙ", "ΕΙΣΟΔΟΥ", "ΕΙΣΟΔΟΣ", "ΠΡΟΣ", "ΑΠΟ"
+    )
+
     fun extractStreetNumbers(address: String): Set<String> {
         return Regex("""\b\d{1,4}\b""").findAll(address).map { it.value }.toSet()
+    }
+
+    fun normalizeAddressCompact(address: String): String {
+        return stripAccentsUpper(address).replace(Regex("""[^A-ZΑ-Ω0-9]"""), "")
+    }
+
+    fun extractStreetWords(address: String): Set<String> {
+        val clean = stripAccentsUpper(address)
+        return Regex("""[A-ZΑ-Ω]{4,}""")
+            .findAll(clean)
+            .map { it.value }
+            .filterNot { it in ADDRESS_STOPWORDS }
+            .toSet()
+    }
+
+    fun countSharedStreetWords(addrA: String, addrB: String): Int {
+        val wa = extractStreetWords(addrA)
+        val wb = extractStreetWords(addrB)
+        if (wa.isEmpty() || wb.isEmpty()) return 0
+        var count = 0
+        for (a in wa) {
+            val matched = wb.any { b ->
+                a == b || (minOf(a.length, b.length) >= 5 && a.substring(0, 5) == b.substring(0, 5))
+            }
+            if (matched) count++
+        }
+        return count
     }
 
     fun matchConfidenceScore(
@@ -133,24 +167,60 @@ object GeoMatchUtils {
         candAddress: String
     ): Double? {
         val distM = haversineMeters(targetLat, targetLon, candLat, candLon)
-        if (distM > 380.0) return null
+        // Proven real-world GPS offset between deixto.gr and fuelmap.gr can reach 1.8 - 3.5 km
+        if (distM > 4500.0) return null
 
         val brandMatch = brandsCompatible(targetBrand, candBrand)
+        val tNormBrand = normalizeBrand(targetBrand)
+        val cNormBrand = normalizeBrand(candBrand)
+        val brandsExplicitlyConflict = !brandMatch &&
+            tNormBrand.isNotBlank() && cNormBrand.isNotBlank() &&
+            tNormBrand != "INDEPENDENT" && cNormBrand != "INDEPENDENT"
+
+        val tCompact = normalizeAddressCompact(targetAddress)
+        val cCompact = normalizeAddressCompact(candAddress)
+        val exactAddrMatch = tCompact.length >= 8 && cCompact.length >= 8 &&
+            (tCompact == cCompact || tCompact.contains(cCompact) || cCompact.contains(tCompact))
+
         val tNums = extractStreetNumbers(targetAddress)
         val cNums = extractStreetNumbers(candAddress)
         val numMatch = tNums.isNotEmpty() && cNums.isNotEmpty() && tNums.intersect(cNums).isNotEmpty()
+        val numbersExplicitlyConflict = tNums.isNotEmpty() && cNums.isNotEmpty() && !numMatch
+
+        val sharedWords = countSharedStreetWords(targetAddress, candAddress)
+        val streetMatch = sharedWords >= 1
+
+        // Never match two different known brands unless they are literally on top of each other with same address
+        if (brandsExplicitlyConflict && !(distM <= 80.0 && (exactAddrMatch || (numMatch && streetMatch)))) {
+            return null
+        }
+
+        // Never match two stations with conflicting street numbers (e.g. "125" vs "250") unless exact same pin
+        if (numbersExplicitlyConflict && distM > 80.0) {
+            return null
+        }
 
         val accepted = when {
-            distM <= 100.0 -> true
-            distM <= 250.0 && (brandMatch || numMatch) -> true
-            distM <= 380.0 && brandMatch && numMatch -> true
+            // Exact same address + same brand -> accept even with 2-4.5 km geocoder drift
+            brandMatch && exactAddrMatch && distM <= 4500.0 -> true
+            // Same brand + same street number + same street word -> accept up to 4.5 km
+            brandMatch && numMatch && streetMatch && distM <= 4500.0 -> true
+            // Same brand + 2+ shared address stems (stations without street numbers) -> accept up to 3.5 km
+            brandMatch && sharedWords >= 2 && distM <= 3500.0 -> true
+            // Same brand + 1 shared street word (no conflicting number) -> accept up to 1.8 km
+            brandMatch && streetMatch && !numbersExplicitlyConflict && distM <= 1800.0 -> true
+            // Very close pin + compatible brand or matching address
+            distM <= 120.0 && (brandMatch || numMatch || streetMatch) -> true
+            distM <= 350.0 && brandMatch && !numbersExplicitlyConflict -> true
             else -> false
         }
         if (!accepted) return null
 
         var score = distM
-        if (brandMatch) score -= 120.0
-        if (numMatch) score -= 90.0
+        if (exactAddrMatch) score -= 5000.0
+        if (brandMatch) score -= 500.0
+        if (numMatch) score -= 1200.0
+        score -= (sharedWords.coerceAtMost(4) * 700.0)
         return score
     }
 
@@ -165,25 +235,24 @@ object GeoMatchUtils {
         return 0
     }
 
-    fun formatTimestampAthens(epochMs: Long?, isEstimated: Boolean = false): Pair<String, Double?> {
-        if (epochMs == null || epochMs <= 0L) return "Άγνωστη ώρα" to null
+    fun formatTimestampAthens(epochMs: Long?, @Suppress("UNUSED_PARAMETER") isEstimated: Boolean = false): Pair<String, Double?> {
+        if (epochMs == null || epochMs <= 0L) return "Άγνωστη ενημέρωση" to null
         return try {
             val instant = Instant.ofEpochMilli(epochMs)
-            val dt = instant.atZone(ATHENS_ZONE).toLocalDateTime()
             val now = Instant.now()
             val mins = Duration.between(instant, now).toMinutes().coerceAtLeast(0)
             val ageH = mins / 60.0
-            val nice = dt.format(DISPLAY_DT_FMT)
+            val hours = ageH.toInt()
+            val days = (ageH / 24.0).toInt()
             val rel = when {
                 mins < 2 -> "μόλις τώρα"
-                mins < 60 -> "πριν ${mins}λ"
-                ageH < 24 -> "πριν ${ageH.toInt()}ώ"
-                else -> "πριν ${(ageH / 24.0).toInt()}μ"
+                mins < 60 -> if (mins == 1L) "πριν 1 λεπτό" else "πριν $mins λεπτά"
+                hours < 24 -> if (hours == 1) "πριν 1 ώρα" else "πριν $hours ώρες"
+                else -> if (days == 1) "πριν 1 μέρα" else "πριν $days μέρες"
             }
-            val estPrefix = if (isEstimated) "~" else ""
-            "$estPrefix$nice ($rel)" to ageH
+            rel to ageH
         } catch (_: Exception) {
-            "Άγνωστη ώρα" to null
+            "Άγνωστη ενημέρωση" to null
         }
     }
 }

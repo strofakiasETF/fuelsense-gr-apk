@@ -35,12 +35,17 @@ object DualPriceRepository {
             )
         }
 
+val debugLine = ""
+
         val onlineSuccessCount = listOfNotNull(deixtoQuote, fuelmapQuote).size
         val allCandidates = listOfNotNull(deixtoQuote, fuelmapQuote, manualQuote)
 
         val regularCandidates = allCandidates.filter { it.isRegular95 }
         val pool = if (regularCandidates.isNotEmpty()) regularCandidates else allCandidates
 
+        // Fixed recency comparator:
+        // Compare actual timestamps FIRST. Only prefer exact (non-estimated) over estimated
+        // if timestamps are close (within 6 hours), so an old exact quote NEVER hides a newer live price!
         val winner = pool.sortedWith { a, b ->
             val aTs = a.declaredAtEpochMs
             val bTs = b.declaredAtEpochMs
@@ -48,17 +53,14 @@ object DualPriceRepository {
                 aTs != null && bTs == null -> -1
                 aTs == null && bTs != null -> 1
                 aTs != null && bTs != null -> {
-                    if (!a.isTimestampEstimated && b.isTimestampEstimated) {
-                        -1
-                    } else if (a.isTimestampEstimated && !b.isTimestampEstimated) {
-                        1
-                    } else {
-                        val diffMs = bTs - aTs
-                        if (abs(diffMs) > 60_000L) {
-                            if (diffMs > 0L) 1 else -1
-                        } else {
-                            sourceTieRank(a.source).compareTo(sourceTieRank(b.source))
-                        }
+                    val diffMs = bTs - aTs
+                    val sixHoursMs = 6L * 3600L * 1000L
+                    when {
+                        abs(diffMs) > sixHoursMs -> if (diffMs > 0L) 1 else -1
+                        !a.isTimestampEstimated && b.isTimestampEstimated -> -1
+                        a.isTimestampEstimated && !b.isTimestampEstimated -> 1
+                        abs(diffMs) > 60_000L -> if (diffMs > 0L) 1 else -1
+                        else -> sourceTieRank(a.source).compareTo(sourceTieRank(b.source))
                     }
                 }
                 else -> sourceTieRank(a.source).compareTo(sourceTieRank(b.source))
@@ -70,10 +72,8 @@ object DualPriceRepository {
                 winner.declaredAtEpochMs,
                 winner.isTimestampEstimated
             )
-            val note = when {
-                winner.source == PriceSource.MANUAL -> "Χειροκίνητη (πιο πρόσφατη)"
-                onlineSuccessCount >= 2 -> "Νεότερη από 2 πηγές"
-                onlineSuccessCount == 1 -> "Από 1 πηγή (backup)"
+            val note = when (winner.source) {
+                PriceSource.MANUAL -> "Χειροκίνητη τιμή"
                 else -> ""
             }
             return LiveStationQuote(
@@ -88,9 +88,12 @@ object DualPriceRepository {
                 sourcesChecked = onlineSuccessCount,
                 sourceStatusNote = note,
                 hasManualOverride = (manualQuote != null),
+                sourceDebugLine = debugLine,
                 error = null
             )
         }
+
+        val errSummary = "Δεν βρέθηκε διαθέσιμη τιμή 95"
 
         if (cachedEntry != null) {
             val (displayDt, ageH) = GeoMatchUtils.formatTimestampAthens(cachedEntry.declaredAtEpochMs)
@@ -104,16 +107,12 @@ object DualPriceRepository {
                 ageHours = ageH,
                 isRegular95 = cachedEntry.isRegular95,
                 sourcesChecked = 0,
-                sourceStatusNote = "Offline cache (πρώην ${cachedEntry.source.displayLabel})",
+                sourceStatusNote = "Αποθηκευμένη τιμή",
                 hasManualOverride = false,
+                sourceDebugLine = "",
                 error = null
             )
         }
-
-        val errSummary = listOfNotNull(
-            deixtoError?.let { "deixto: $it" },
-            fuelmapError?.let { "fuelmap: $it" }
-        ).joinToString(" · ").ifBlank { "Δεν βρέθηκε διαθέσιμη τιμή 95" }
 
         return LiveStationQuote(
             station = station,
@@ -127,6 +126,7 @@ object DualPriceRepository {
             sourcesChecked = 0,
             sourceStatusNote = "",
             hasManualOverride = false,
+            sourceDebugLine = "",
             error = errSummary
         )
     }
@@ -138,8 +138,19 @@ object DualPriceRepository {
         PriceSource.CACHE -> 3
     }
 
-    suspend fun fetchAllStationsDual(context: Context, stations: List<SavedStation>): RefreshBatchResult =
+    suspend fun fetchAllStationsDual(
+        context: Context,
+        stations: List<SavedStation>,
+        forceRefresh: Boolean = false
+    ): RefreshBatchResult =
         withContext(Dispatchers.IO) {
+            if (forceRefresh) {
+                FuelmapClient.clearCaches()
+            }
+            if (stations.isNotEmpty()) {
+                FuelmapClient.warmUpMetaVersion(forceRefresh = forceRefresh)
+            }
+
             val manualMap = StationStore.loadManualQuotes(context)
             val cacheMap = StationStore.loadCachedQuotes(context).toMutableMap()
 
@@ -152,8 +163,8 @@ object DualPriceRepository {
 
             val outcomes = stations.map { st ->
                 async {
-                    val dDef = async { FuelGrClient.fetchStationQuote(st) }
-                    val fDef = async { FuelmapClient.fetchStationQuote(st) }
+                    val dDef = async { FuelGrClient.fetchStationQuote(st, forceRefresh = forceRefresh) }
+                    val fDef = async { FuelmapClient.fetchStationQuote(st, forceRefresh = forceRefresh) }
                     val dRes = dDef.await()
                     val fRes = fDef.await()
 
@@ -216,21 +227,28 @@ object DualPriceRepository {
 
     suspend fun searchNearbyMerged(lat: Double, lon: Double): List<NearbyStationCandidate> =
         withContext(Dispatchers.IO) {
-            val dDef = async {
+            val dNearDef = async {
                 try {
-                    FuelGrClient.searchNearbyRaw(lat, lon)
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 5)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val dWideDef = async {
+                try {
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 25)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
             val fDef = async {
                 try {
-                    FuelmapClient.searchNearbyRaw(lat, lon, maxDistanceKm = 12.0)
+                    FuelmapClient.searchNearbyRaw(lat, lon, maxDistanceKm = 25.0)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
-            val dList = dDef.await()
+            val dList = (dNearDef.await() + dWideDef.await()).distinctBy { it.id }
             val fList = fDef.await()
 
             val merged = mutableListOf<NearbyStationCandidate>()
@@ -251,7 +269,7 @@ object DualPriceRepository {
 
                 if (bestFm != null) usedFmIds.add(bestFm.id)
                 val distKm = GeoMatchUtils.haversineMeters(lat, lon, d.lat, d.lon) / 1000.0
-                val srcLabel = if (bestFm != null) "2 πηγές" else "deixto.gr"
+                val srcLabel = ""
 
                 merged.add(
                     NearbyStationCandidate(
@@ -282,7 +300,7 @@ object DualPriceRepository {
                         lat = fm.lat,
                         lon = fm.lon,
                         previewPrice95 = fm.previewPrice,
-                        previewSourcesLabel = "fuelmap.gr",
+                        previewSourcesLabel = "",
                         distanceKm = if (distKm < 900) distKm else null
                     )
                 )
@@ -291,6 +309,6 @@ object DualPriceRepository {
             merged.sortedWith(
                 compareBy<NearbyStationCandidate> { it.distanceKm ?: 999.0 }
                     .thenBy { it.previewPrice95 ?: 99.0 }
-            ).take(60)
+            ).take(200)
         }
 }

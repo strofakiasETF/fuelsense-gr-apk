@@ -1,8 +1,8 @@
 package gr.fuelsense.app
 
 enum class PriceSource(val displayLabel: String) {
-    DEIXTO("deixto.gr"),
-    FUELMAP("fuelmap.gr"),
+    DEIXTO("Live"),
+    FUELMAP("Live"),
     MANUAL("Χειροκίνητη"),
     CACHE("Αποθηκευμένη")
 }
@@ -55,6 +55,7 @@ data class LiveStationQuote(
     val sourcesChecked: Int = 0,
     val sourceStatusNote: String = "",
     val hasManualOverride: Boolean = false,
+    val sourceDebugLine: String = "",
     val error: String? = null
 )
 
@@ -71,9 +72,39 @@ data class NearbyStationCandidate(
     val distanceKm: Double?
 )
 
+enum class FillInputMode(val storageKey: String) {
+    LITERS("liters"),
+    EUROS("euros");
+
+    companion object {
+        fun fromKey(raw: String?): FillInputMode {
+            return entries.firstOrNull { it.storageKey == raw } ?: LITERS
+        }
+    }
+}
+
+data class FillSelection(
+    val mode: FillInputMode = FillInputMode.LITERS,
+    val liters: Double = 30.0,
+    val euros: Double = 30.0
+)
+
 enum class ForecastSignal {
     WAIT, FILL_NOW, NEUTRAL
 }
+
+enum class ConfidenceLevel(val label: String) {
+    HIGH("ΥΨΗΛΗ"),
+    MEDIUM("ΜΕΤΡΙΑ"),
+    LOW("ΧΑΜΗΛΗ")
+}
+
+data class LiveScorecard(
+    val evaluatedCount: Int,
+    val directionHits: Int,
+    val hitRatePct: Double,
+    val realizedMaeEurL: Double
+)
 
 data class HorizonForecast(
     val horizonDays: Int,
@@ -81,8 +112,11 @@ data class HorizonForecast(
     val deltaEurPerL: Double,
     val deltaPct: Double,
     val deltaForTankEur: Double,
+    val deltaLitersForBudget: Double = 0.0,
     val dirAccPct: Double,
-    val signal: ForecastSignal
+    val signal: ForecastSignal,
+    val maeEurL: Double = 0.004,
+    val thresholdEurL: Double = 0.004
 )
 
 data class MarketForecastResult(
@@ -92,10 +126,47 @@ data class MarketForecastResult(
     val latestRbobUsd: Double,
     val latestEurUsd: Double,
     val tankLiters: Double,
+    val fillMode: FillInputMode = FillInputMode.LITERS,
+    val fillBudgetEur: Double = 30.0,
     val overallSignal: ForecastSignal,
     val headline: String,
     val subline: String,
     val bestActionGainEur: Double,
+    val bestActionGainLiters: Double = 0.0,
     val horizons: List<HorizonForecast>,
-    val error: String? = null
+    val error: String? = null,
+    val retailDataDate: String = "—",
+    val retailLagDays: Int = 0,
+    val modelVersionLabel: String = "v5",
+    val modelTrainedUntil: String = "—",
+    val confidenceLevel: ConfidenceLevel = ConfidenceLevel.MEDIUM,
+    val confidenceScore: Int = 70,
+    val diagnostics: List<String> = emptyList(),
+    val rolloverCleanedRecent: Boolean = false,
+    val wholesaleSourceUsed: Boolean = false,
+    val netPreTaxRetailEur: Double = 0.0,
+    val liveScorecard: LiveScorecard? = null,
+    val refThresholdEurL: Double = 0.004,
+    val chartPoints: List<PriceChartPoint> = emptyList(),
+    val hasDirect10dModel: Boolean = false,
+    val internationalPoints30d: List<InternationalPricePoint> = emptyList()
+)
+
+data class PriceChartPoint(
+    val dateIso: String,
+    val shortLabel: String,
+    val dayOffset: Int,
+    val priceEur: Double,
+    val isForecast: Boolean,
+    val isDirectModel: Boolean = true,
+    val bandHalfWidthEur: Double = 0.0
+)
+
+data class InternationalPricePoint(
+    val dateIso: String,
+    val shortLabel: String,
+    val rbobEurPerL: Double,
+    val brentEurPerL: Double,
+    val eurUsd: Double,
+    val brentUsdPerBbl: Double = 0.0
 )
