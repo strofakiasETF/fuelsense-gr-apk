@@ -121,7 +121,7 @@ fun PriceForecastChartCard(f: MarketForecastResult) {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ΠΟΡΕΙΑ ΤΙΜΗΣ 95 (€/L)",
+                        text = if (f.fuelType == FuelType.DIESEL) "ΠΟΡΕΙΑ ΤΙΜΗΣ DIESEL (€/L)" else "ΠΟΡΕΙΑ ΤΙΜΗΣ 95 (€/L)",
                         color = ChartTextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,

@@ -67,7 +67,7 @@ object FuelmapClient {
     private data class CachedEntry<T>(val savedAtMs: Long, val value: T)
 
     private val tileCache = ConcurrentHashMap<String, CachedEntry<List<FuelmapTileStation>>>()
-    private val detailCache = ConcurrentHashMap<String, CachedEntry<SourcePriceQuote>>()
+    private val rawDetailCache = ConcurrentHashMap<String, CachedEntry<String>>()
     private val tileMutexes = ConcurrentHashMap<String, Mutex>()
 
     suspend fun warmUpMetaVersion(forceRefresh: Boolean = false) {
@@ -75,7 +75,7 @@ object FuelmapClient {
     }
 
     fun clearCaches() {
-        detailCache.clear()
+        rawDetailCache.clear()
         tileCache.clear()
         cachedVersionAtMs = 0L
     }
@@ -277,6 +277,7 @@ object FuelmapClient {
 
     suspend fun fetchStationQuote(
         station: SavedStation,
+        fuelType: FuelType = FuelType.UNLEADED_95,
         forceRefresh: Boolean = false
     ): FuelmapStationResult =
         withContext(Dispatchers.IO) {
@@ -305,15 +306,21 @@ object FuelmapClient {
 
                 val now = System.currentTimeMillis()
                 if (!forceRefresh) {
-                    detailCache["$activeVersion:$fmId"]?.let {
-                        if ((now - it.savedAtMs) < DETAIL_TTL_MS) {
-                            return@withContext FuelmapStationResult(it.value, resolvedId, null)
+                    rawDetailCache["$activeVersion:$fmId"]?.let { cachedRaw ->
+                        if ((now - cachedRaw.savedAtMs) < DETAIL_TTL_MS) {
+                            val reParsed = parseStationDetailJson(cachedRaw.value, fuelType)
+                            if (reParsed != null) {
+                                return@withContext FuelmapStationResult(reParsed, resolvedId, null)
+                            }
                         }
                     }
                 }
 
                 var (code, body) = fetchStationDetailById(activeVersion, fmId)
-                var parsedQuote = if (code in 200..299) parseStationDetailJson(body) else null
+                if (code in 200..299 && body.isNotBlank()) {
+                    rawDetailCache["$activeVersion:$fmId"] = CachedEntry(now, body)
+                }
+                var parsedQuote = if (code in 200..299) parseStationDetailJson(body, fuelType) else null
 
                 // Self-healing rematch if station ID/version changed or JSON returned an error
                 if (parsedQuote == null) {
@@ -330,40 +337,44 @@ object FuelmapClient {
                             val retry = fetchStationDetailById(activeVersion, fmId)
                             code = retry.first
                             body = retry.second
-                            parsedQuote = if (code in 200..299) parseStationDetailJson(body) else null
+                            if (code in 200..299 && body.isNotBlank()) {
+                                rawDetailCache["$activeVersion:$fmId"] = CachedEntry(now, body)
+                            }
+                            parsedQuote = if (code in 200..299) parseStationDetailJson(body, fuelType) else null
                         }
                     }
                 }
 
                 if (parsedQuote != null) {
-                    detailCache["$activeVersion:$fmId"] = CachedEntry(now, parsedQuote)
                     return@withContext FuelmapStationResult(parsedQuote, resolvedId, null)
                 }
 
-                // Fallback to live tile preview price if detail endpoint failed or returned no offers
-                val fallbackTile = matchedTile ?: findMatchingTileStation(
-                    activeVersion, station.lat, station.lon, station.brand, station.address,
-                    forceRefresh = forceRefresh
-                )
-                val tilePrice = fallbackTile?.previewPrice
-                if (tilePrice != null && tilePrice in 0.8..3.5) {
-                    val tileQuote = SourcePriceQuote(
-                        source = PriceSource.FUELMAP,
-                        priceEur = tilePrice,
-                        fuelName = "Αμόλυβδη 95 (χάρτης)",
-                        declaredAtEpochMs = null,
-                        uploadedAtRaw = null,
-                        isRegular95 = true,
-                        isTimestampEstimated = true
+                // Fallback to live tile preview price ONLY for Unleaded 95 (map tiles carry 95 prices)
+                if (fuelType == FuelType.UNLEADED_95) {
+                    val fallbackTile = matchedTile ?: findMatchingTileStation(
+                        activeVersion, station.lat, station.lon, station.brand, station.address,
+                        forceRefresh = forceRefresh
                     )
-                    return@withContext FuelmapStationResult(tileQuote, resolvedId ?: fallbackTile.id, null)
+                    val tilePrice = fallbackTile?.previewPrice
+                    if (tilePrice != null && tilePrice in 0.8..3.5) {
+                        val tileQuote = SourcePriceQuote(
+                            source = PriceSource.FUELMAP,
+                            priceEur = tilePrice,
+                            fuelName = "Αμόλυβδη 95 (χάρτης)",
+                            declaredAtEpochMs = null,
+                            uploadedAtRaw = null,
+                            isRegular95 = true,
+                            isTimestampEstimated = true
+                        )
+                        return@withContext FuelmapStationResult(tileQuote, resolvedId ?: fallbackTile.id, null)
+                    }
                 }
 
                 val errDetail = if (code !in 200..299) {
                     val cleanBody = body.replace(Regex("""\s+"""), " ").take(40)
                     if (cleanBody.isNotBlank()) "HTTP $code ($cleanBody)" else "HTTP $code"
                 } else {
-                    "Δεν βρέθηκε 95"
+                    "Δεν βρέθηκε ${fuelType.shortLabel}"
                 }
                 FuelmapStationResult(
                     quote = null,
@@ -414,7 +425,10 @@ object FuelmapClient {
         return null
     }
 
-    private fun parseStationDetailJson(jsonText: String): SourcePriceQuote? {
+    private fun parseStationDetailJson(
+        jsonText: String,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): SourcePriceQuote? {
         if (jsonText.isBlank()) return null
         val root = try {
             JSONObject(jsonText)
@@ -425,35 +439,46 @@ object FuelmapClient {
         val st = root.optJSONObject("station") ?: return null
         val offers = st.optJSONArray("offers") ?: return null
 
-        val list95 = mutableListOf<ParsedOffer>()
+        val primaryList = mutableListOf<ParsedOffer>()
+        val nameFallbackList = mutableListOf<ParsedOffer>()
+
         for (i in 0 until offers.length()) {
             val o = offers.optJSONObject(i) ?: continue
             val code = o.optString("fuel_code", "").trim()
-            if (code != "1") continue
+            val product = o.optString("product", fuelType.fullLabel).trim()
+            val isPrimaryMatch = when (fuelType) {
+                FuelType.UNLEADED_95 -> code == "1"
+                FuelType.DIESEL -> code == "4" && !GeoMatchUtils.isHeatingOrMarineFuel(product)
+            }
+            val isFallbackMatch = !isPrimaryMatch &&
+                fuelType == FuelType.DIESEL &&
+                GeoMatchUtils.looksLikeAutomotiveDiesel(product)
+            if (!isPrimaryMatch && !isFallbackMatch) continue
+
             val price = o.optDouble("price_eur_per_litre", Double.NaN)
             if (price.isNaN() || price !in 0.8..3.5) continue
-            val product = o.optString("product", "Αμόλυβδη 95").trim()
-            val tier = GeoMatchUtils.classify95ProductTier(product)
+            val tier = GeoMatchUtils.classifyFuelProductTier(product, fuelType)
             val declUtcRaw = o.optString("declared_at_utc", "").takeIf { it.isNotBlank() }
             val declTextRaw = o.optString("declared_at_text", "").takeIf { it.isNotBlank() }
             val capRaw = o.optString("captured_at_utc", "").takeIf { it.isNotBlank() }
             val declEpoch = parseUtcToEpochMs(declUtcRaw) ?: parseAthensTextToEpochMs(declTextRaw)
             val capEpoch = parseUtcToEpochMs(capRaw)
-            list95.add(
-                ParsedOffer(
-                    tier = tier,
-                    product = product.ifBlank { "Αμόλυβδη 95" },
-                    price = price,
-                    declaredEpochMs = declEpoch,
-                    capturedEpochMs = capEpoch,
-                    rawDeclared = declUtcRaw ?: declTextRaw
-                )
+            val parsed = ParsedOffer(
+                tier = tier,
+                product = product.ifBlank { fuelType.fullLabel },
+                price = price,
+                declaredEpochMs = declEpoch,
+                capturedEpochMs = capEpoch,
+                rawDeclared = declUtcRaw ?: declTextRaw
             )
+            if (isPrimaryMatch) primaryList.add(parsed) else nameFallbackList.add(parsed)
         }
-        if (list95.isEmpty()) return null
 
-        val regularPool = list95.filter { it.tier <= 1 }
-        val activePool = if (regularPool.isNotEmpty()) regularPool else list95
+        val matchedList = if (primaryList.isNotEmpty()) primaryList else nameFallbackList
+        if (matchedList.isEmpty()) return null
+
+        val regularPool = matchedList.filter { it.tier <= 1 }
+        val activePool = if (regularPool.isNotEmpty()) regularPool else matchedList
 
         // Safe timestamp comparison (no Long.MIN_VALUE subtraction overflow!)
         val chosen = activePool.sortedWith { a, b ->

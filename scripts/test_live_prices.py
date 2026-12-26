@@ -52,8 +52,10 @@ def test_deixto():
     print(f"get_gasstation_prices.php -> HTTP {code2}, len={len(body2)}")
     r2 = ET.fromstring(body2)
     for f in r2.findall(".//fuel"):
-        if f.attrib.get("type") == "1":
-            print(f"  95 fuel: isPr={f.attrib.get('isPr')} fn={f.findtext('fn')} pr={f.findtext('pr')} du={f.findtext('du')}")
+        ftype = f.attrib.get("type")
+        if ftype in ("1", "4"):
+            lbl = "95" if ftype == "1" else "Diesel"
+            print(f"  {lbl} fuel (type={ftype}): isPr={f.attrib.get('isPr')} fn={f.findtext('fn')} pr={f.findtext('pr')} du={f.findtext('du')}")
 
 
 def latlon_to_tile(lat, lon, z=12):
@@ -88,16 +90,29 @@ def test_fuelmap():
     print(f"station.php?id={st_id} -> HTTP {code3}, len={len(body3)}")
     offers = json.loads(body3).get("station", {}).get("offers", [])
     for o in offers:
-        if str(o.get("fuel_code", "")) == "1":
+        fc = str(o.get("fuel_code", ""))
+        if fc in ("1", "4"):
+            lbl = "95" if fc == "1" else "Diesel"
             print(
-                f"  95 offer: product={o.get('product')} price={o.get('price_eur_per_litre')} "
+                f"  {lbl} offer (code={fc}): product={o.get('product')} price={o.get('price_eur_per_litre')} "
                 f"declared_utc={o.get('declared_at_utc')} declared_text={o.get('declared_at_text')} "
                 f"captured_utc={o.get('captured_at_utc')}"
             )
 
 
+def test_imedd_csv():
+    print("\n=== Testing iMEdD national CSV (95 & Diesel) ===")
+    url = "https://raw.githubusercontent.com/iMEdD-Lab/fuel_prices_data/main/national/prices_of_petrol.csv"
+    code, body = req(url, {"User-Agent": "FuelSenseGR-SmokeTest/1.0"})
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    print(f"iMEdD CSV -> HTTP {code}, rows={len(lines)}")
+    if lines:
+        print("  Header:", lines[0])
+        print("  Latest:", lines[-1])
+
+
 if __name__ == "__main__":
-    for fn in (test_deixto, test_fuelmap):
+    for fn in (test_deixto, test_fuelmap, test_imedd_csv):
         try:
             fn()
         except Exception as exc:

@@ -1,5 +1,46 @@
 package gr.fuelsense.app
 
+enum class FuelType(
+    val storageKey: String,
+    val shortLabel: String,
+    val fullLabel: String,
+    val upperShortLabel: String,
+    val efkEurPerL: Double,
+    val yahooBenchmark: String,
+    val benchmarkShortLabel: String,
+    val deixtoCode: String,
+    val fuelmapCode: String
+) {
+    UNLEADED_95(
+        storageKey = "u95",
+        shortLabel = "Βενζίνη 95",
+        fullLabel = "Απλή Αμόλυβδη 95",
+        upperShortLabel = "ΒΕΝΖΙΝΗ 95",
+        efkEurPerL = 0.700,
+        yahooBenchmark = "RB=F",
+        benchmarkShortLabel = "RBOB",
+        deixtoCode = "1",
+        fuelmapCode = "1"
+    ),
+    DIESEL(
+        storageKey = "diesel",
+        shortLabel = "Πετρέλαιο",
+        fullLabel = "Πετρέλαιο Κίνησης",
+        upperShortLabel = "ΠΕΤΡΕΛΑΙΟ",
+        efkEurPerL = 0.410,
+        yahooBenchmark = "HO=F",
+        benchmarkShortLabel = "ULSD",
+        deixtoCode = "4",
+        fuelmapCode = "4"
+    );
+
+    companion object {
+        fun fromKey(raw: String?): FuelType {
+            return entries.firstOrNull { it.storageKey == raw } ?: UNLEADED_95
+        }
+    }
+}
+
 enum class PriceSource(val displayLabel: String) {
     DEIXTO("Live"),
     FUELMAP("Live"),
@@ -203,7 +244,8 @@ data class MarketForecastResult(
     val refThresholdEurL: Double = 0.004,
     val chartPoints: List<PriceChartPoint> = emptyList(),
     val hasDirect10dModel: Boolean = false,
-    val internationalPoints30d: List<InternationalPricePoint> = emptyList()
+    val internationalPoints30d: List<InternationalPricePoint> = emptyList(),
+    val fuelType: FuelType = FuelType.UNLEADED_95
 )
 
 data class PriceChartPoint(

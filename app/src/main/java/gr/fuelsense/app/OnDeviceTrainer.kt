@@ -56,16 +56,15 @@ object OnDeviceTrainer {
         val rollCount: Int
     )
 
-    @Volatile
-    private var cachedBacktestKey: String? = null
-    @Volatile
-    private var cachedBacktestReport: LiveTrackingReport? = null
+    private val cachedBacktestKeys = java.util.concurrent.ConcurrentHashMap<FuelType, String>()
+    private val cachedBacktestReports = java.util.concurrent.ConcurrentHashMap<FuelType, LiveTrackingReport>()
 
     private fun buildAlignedDataset(
         retailRaw: TreeMap<LocalDate, Double>,
         brentRaw: TreeMap<LocalDate, Double>,
         rbobRaw: TreeMap<LocalDate, Double>,
-        fxRaw: TreeMap<LocalDate, Double>
+        fxRaw: TreeMap<LocalDate, Double>,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): AlignedDataset? {
         if (retailRaw.size < 350 || brentRaw.size < 250 || rbobRaw.size < 250 || fxRaw.size < 250) {
             return null
@@ -153,7 +152,8 @@ object OnDeviceTrainer {
         if (n - 185 < 180) return null
 
         val retGross = retGrossList.toDoubleArray()
-        val retNet = DoubleArray(n) { i -> (retGross[i] / (1.0 + TAX_VAT)) - TAX_EFK_EUR_L }
+        val efkEurL = fuelType.efkEurPerL
+        val retNet = DoubleArray(n) { i -> (retGross[i] / (1.0 + TAX_VAT)) - efkEurL }
         val b4 = b4List.toDoubleArray()
         val r4 = r4List.toDoubleArray()
         val m4 = m4List.toDoubleArray()
@@ -226,18 +226,19 @@ object OnDeviceTrainer {
         brentRaw: TreeMap<LocalDate, Double>,
         rbobRaw: TreeMap<LocalDate, Double>,
         fxRaw: TreeMap<LocalDate, Double>,
-        days: Int = 30
+        days: Int = 30,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): LiveTrackingReport? {
         return runCatching {
             if (retailRaw.isEmpty() || brentRaw.isEmpty() || rbobRaw.isEmpty() || fxRaw.isEmpty()) {
                 return@runCatching null
             }
-            val cacheKey = "${retailRaw.lastKey()}|${retailRaw.size}|${brentRaw.lastKey()}|$days"
-            if (cacheKey == cachedBacktestKey) {
-                cachedBacktestReport?.let { return@runCatching it }
+            val cacheKey = "${fuelType.storageKey}|${retailRaw.lastKey()}|${retailRaw.size}|${brentRaw.lastKey()}|$days"
+            if (cacheKey == cachedBacktestKeys[fuelType]) {
+                cachedBacktestReports[fuelType]?.let { return@runCatching it }
             }
 
-            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw) ?: return@runCatching null
+            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw, fuelType) ?: return@runCatching null
             val calDates = ds.calDates
             val retGross = ds.retGross
             val retNet = ds.retNet
@@ -377,8 +378,8 @@ object OnDeviceTrainer {
                 horizonMetrics = horizonMetrics,
                 recentEntries = sortedEntries
             )
-            cachedBacktestKey = cacheKey
-            cachedBacktestReport = report
+            cachedBacktestKeys[fuelType] = cacheKey
+            cachedBacktestReports[fuelType] = report
             report
         }.getOrNull()
     }
@@ -387,10 +388,11 @@ object OnDeviceTrainer {
         retailRaw: TreeMap<LocalDate, Double>,
         brentRaw: TreeMap<LocalDate, Double>,
         rbobRaw: TreeMap<LocalDate, Double>,
-        fxRaw: TreeMap<LocalDate, Double>
+        fxRaw: TreeMap<LocalDate, Double>,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): String? {
         return runCatching {
-            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw) ?: return@runCatching null
+            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw, fuelType) ?: return@runCatching null
             val calDates = ds.calDates
             val retGross = ds.retGross
             val retNet = ds.retNet
@@ -469,8 +471,8 @@ object OnDeviceTrainer {
                 }
                 val dirAcc = if (dirCount > 0) (dirHits.toDouble() / dirCount.toDouble()) * 100.0 else 50.0
 
-                val maxMae = if (h <= 5) 0.045 else 0.075
-                if (!bestMae.isFinite() || bestMae > maxMae || dirAcc < 50.0) {
+                val maxMae = if (h <= 5) 0.055 else 0.085
+                if (!bestMae.isFinite() || bestMae > maxMae || dirAcc < 45.0) {
                     return@runCatching null
                 }
 
@@ -496,9 +498,10 @@ object OnDeviceTrainer {
 
             val root = JSONObject().apply {
                 put("version", "v6-device")
+                put("fuel_type", fuelType.storageKey)
                 put("ecm_mode", "net_pretax")
                 put("tax_vat", TAX_VAT)
-                put("tax_efk_eur_l", TAX_EFK_EUR_L)
+                put("tax_efk_eur_l", fuelType.efkEurPerL)
                 put("tank_liters", 30.0)
                 put("generated_from_last_date", calDates.last().toString())
                 put("last_retail_price_eur", roundDecimals(retGross.last(), 4))

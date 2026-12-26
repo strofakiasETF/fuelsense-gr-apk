@@ -66,16 +66,17 @@ object FuelGrClient {
         val previewPrice95: Double?
     )
 
-    private fun fetchDetailById(gsid: String): SourcePriceQuote? {
+    private fun fetchDetailById(gsid: String, fuelType: FuelType): SourcePriceQuote? {
         val url = "https://deixto.gr/fuel/get_gasstation_prices.php?dev=${
             URLEncoder.encode(API_DEV, "UTF-8")
         }&gsid=${URLEncoder.encode(gsid, "UTF-8")}"
         val xml = httpGet(url)
-        return parseStationPricesXml(xml)
+        return parseStationPricesXml(xml, fuelType)
     }
 
     suspend fun fetchStationQuote(
         station: SavedStation,
+        fuelType: FuelType = FuelType.UNLEADED_95,
         forceRefresh: Boolean = false
     ): DeixtoStationResult =
         withContext(Dispatchers.IO) {
@@ -86,7 +87,7 @@ object FuelGrClient {
 
                 if (targetId == null) {
                     val matched = findMatchingStationByCoords(
-                        station.lat, station.lon, station.brand, station.address
+                        station.lat, station.lon, station.brand, station.address, fuelType
                     )
                     if (matched != null) {
                         targetId = matched.id
@@ -102,7 +103,7 @@ object FuelGrClient {
 
                 var detailErr: String? = null
                 var q: SourcePriceQuote? = try {
-                    fetchDetailById(targetId)
+                    fetchDetailById(targetId, fuelType)
                 } catch (e: Exception) {
                     detailErr = e.message ?: "Σφάλμα δικτύου"
                     null
@@ -111,24 +112,24 @@ object FuelGrClient {
                 // If detail endpoint returned empty/error, attempt coordinate rematch once
                 if (q == null) {
                     val rematch = matchedFallback ?: findMatchingStationByCoords(
-                        station.lat, station.lon, station.brand, station.address
+                        station.lat, station.lon, station.brand, station.address, fuelType
                     )
                     if (rematch != null) {
                         if (rematch.id != targetId) {
                             resolvedId = rematch.id
                             q = try {
-                                fetchDetailById(rematch.id)
+                                fetchDetailById(rematch.id, fuelType)
                             } catch (e: Exception) {
                                 if (detailErr == null) detailErr = e.message
                                 null
                             }
                         }
-                        // Fallback to live previewPrice95 from get_data_v4.php if detail endpoint failed
+                        // Fallback to live preview price from get_data_v4.php (requested with f=fuelType.deixtoCode)
                         if (q == null && rematch.previewPrice95 != null && rematch.previewPrice95 in 0.8..3.5) {
                             q = SourcePriceQuote(
                                 source = PriceSource.DEIXTO,
                                 priceEur = rematch.previewPrice95,
-                                fuelName = "Αμόλυβδη 95 (λίστα)",
+                                fuelName = "${fuelType.shortLabel} (λίστα)",
                                 declaredAtEpochMs = null,
                                 uploadedAtRaw = null,
                                 isRegular95 = true,
@@ -141,7 +142,7 @@ object FuelGrClient {
                 DeixtoStationResult(
                     quote = q,
                     resolvedDeixtoId = resolvedId,
-                    error = if (q == null) (detailErr ?: "Δεν βρέθηκε 95") else null
+                    error = if (q == null) (detailErr ?: "Δεν βρέθηκε ${fuelType.shortLabel}") else null
                 )
             } catch (e: Exception) {
                 DeixtoStationResult(
@@ -159,7 +160,7 @@ object FuelGrClient {
         val uploadedAt: String
     )
 
-    private fun parseStationPricesXml(xml: String): SourcePriceQuote? {
+    private fun parseStationPricesXml(xml: String, fuelType: FuelType = FuelType.UNLEADED_95): SourcePriceQuote? {
         if (xml.isBlank() || !xml.contains("<fuel", ignoreCase = true)) return null
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
@@ -226,18 +227,26 @@ object FuelGrClient {
             ).firstOrNull()
         }
 
-        val all95 = fuels.filter { it.type == "1" }
-        val regular95 = pickBest(all95.filter { !it.isPremium && GeoMatchUtils.classify95ProductTier(it.name) <= 1 })
-        val softRegular95 = pickBest(all95.filter { !it.isPremium })
-        val fallback95 = pickBest(all95)
-        val chosen = regular95 ?: softRegular95 ?: fallback95 ?: return null
+        val matchedFuels = when (fuelType) {
+            FuelType.UNLEADED_95 -> fuels.filter { it.type == "1" }
+            FuelType.DIESEL -> {
+                val byCode = fuels.filter { it.type == "4" && !GeoMatchUtils.isHeatingOrMarineFuel(it.name) }
+                if (byCode.isNotEmpty()) byCode else fuels.filter { GeoMatchUtils.looksLikeAutomotiveDiesel(it.name) }
+            }
+        }
+        val regularPool = pickBest(
+            matchedFuels.filter { !it.isPremium && GeoMatchUtils.classifyFuelProductTier(it.name, fuelType) <= 1 }
+        )
+        val softRegular = pickBest(matchedFuels.filter { !it.isPremium })
+        val fallbackFuel = pickBest(matchedFuels)
+        val chosen = regularPool ?: softRegular ?: fallbackFuel ?: return null
 
         val epochMs = parseAthensTimestampToEpochMs(chosen.uploadedAt)
-        val isRegular = !chosen.isPremium && GeoMatchUtils.classify95ProductTier(chosen.name) <= 1
+        val isRegular = !chosen.isPremium && GeoMatchUtils.classifyFuelProductTier(chosen.name, fuelType) <= 1
         return SourcePriceQuote(
             source = PriceSource.DEIXTO,
             priceEur = chosen.price,
-            fuelName = chosen.name.ifBlank { "Αμόλυβδη 95" },
+            fuelName = chosen.name.ifBlank { fuelType.fullLabel },
             declaredAtEpochMs = epochMs,
             uploadedAtRaw = chosen.uploadedAt,
             isRegular95 = isRegular,
@@ -264,29 +273,31 @@ object FuelGrClient {
     suspend fun searchNearbyRaw(
         lat: Double,
         lon: Double,
-        radiusKm: Int = 15
+        radiusKm: Int = 15,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): List<DeixtoNearbyStation> =
         withContext(Dispatchers.IO) {
             val url = "https://deixto.gr/fuel/get_data_v4.php?" +
                 "dev=${URLEncoder.encode(API_DEV, "UTF-8")}" +
-                "&lat=$lat&long=$lon&f=1&b=0&d=$radiusKm&p=0" +
+                "&lat=$lat&long=$lon&f=${fuelType.deixtoCode}&b=0&d=$radiusKm&p=0" +
                 "&dSig=${URLEncoder.encode(API_SIG, "UTF-8")}" +
                 "&iLoc=unknown" +
                 "&apkSig=${URLEncoder.encode(API_APKSIG, "UTF-8")}"
             val xml = httpGet(url)
-            parseNearbyStationsXml(xml)
+            parseNearbyStationsXml(xml, fuelType)
         }
 
     private suspend fun findMatchingStationByCoords(
         lat: Double,
         lon: Double,
         brand: String,
-        address: String
+        address: String,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): DeixtoNearbyStation? {
-        // Try tight 3km radius first so dense urban caps (e.g. Athens) never drop the target station
+        // Try tight 4km radius first so dense urban caps (e.g. Athens) never drop the target station
         for (radius in listOf(4, 10, 25)) {
             val candidates = try {
-                searchNearbyRaw(lat, lon, radiusKm = radius)
+                searchNearbyRaw(lat, lon, radiusKm = radius, fuelType = fuelType)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -304,7 +315,7 @@ object FuelGrClient {
         return null
     }
 
-    private fun parseNearbyStationsXml(xml: String): List<DeixtoNearbyStation> {
+    private fun parseNearbyStationsXml(xml: String, fuelType: FuelType = FuelType.UNLEADED_95): List<DeixtoNearbyStation> {
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
         parser.setInput(StringReader(xml))
@@ -334,7 +345,7 @@ object FuelGrClient {
                         price95 = null
                     } else if (inGs && currentTag == "ft") {
                         val ftId = parser.getAttributeValue(null, "id") ?: ""
-                        if (ftId == "1") {
+                        if (ftId == fuelType.deixtoCode) {
                             val pr = parser.getAttributeValue(null, "pr")?.replace(",", ".")?.toDoubleOrNull()
                             if (pr != null && (price95 == null || pr < price95!!)) {
                                 price95 = pr

@@ -14,8 +14,25 @@ object StationStore {
     private const val KEY_FILL_MODE = "fill_mode"
     private const val KEY_MANUAL_QUOTES = "manual_quotes_json"
     private const val KEY_CACHED_QUOTES = "cached_quotes_json"
+    private const val KEY_SELECTED_FUEL = "selected_fuel_type"
 
     const val MAX_STATIONS = 15
+
+    private fun manualKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_MANUAL_QUOTES else "manual_quotes_${fuelType.storageKey}_json"
+
+    private fun cachedKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_CACHED_QUOTES else "cached_quotes_${fuelType.storageKey}_json"
+
+    fun loadSelectedFuelType(context: Context): FuelType {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return FuelType.fromKey(prefs.getString(KEY_SELECTED_FUEL, null))
+    }
+
+    fun saveSelectedFuelType(context: Context, fuelType: FuelType) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SELECTED_FUEL, fuelType.storageKey).apply()
+    }
 
     val DEFAULT_STATIONS: List<SavedStation> = emptyList()
 
@@ -122,9 +139,12 @@ object StationStore {
         return updated
     }
 
-    fun loadManualQuotes(context: Context): Map<String, ManualPriceEntry> {
+    fun loadManualQuotes(
+        context: Context,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): Map<String, ManualPriceEntry> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_MANUAL_QUOTES, null) ?: return emptyMap()
+        val raw = prefs.getString(manualKey(fuelType), null) ?: return emptyMap()
         return try {
             val obj = JSONObject(raw)
             val map = linkedMapOf<String, ManualPriceEntry>()
@@ -144,20 +164,38 @@ object StationStore {
         }
     }
 
-    fun saveManualQuote(context: Context, stationId: String, priceEur: Double, updatedAtEpochMs: Long) {
-        val current = loadManualQuotes(context).toMutableMap()
+    fun saveManualQuote(
+        context: Context,
+        stationId: String,
+        priceEur: Double,
+        updatedAtEpochMs: Long,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
+        val current = loadManualQuotes(context, fuelType).toMutableMap()
         current[stationId] = ManualPriceEntry(stationId, priceEur, updatedAtEpochMs)
-        persistManualMap(context, current)
+        persistManualMap(context, current, fuelType)
     }
 
-    fun clearManualQuote(context: Context, stationId: String) {
-        val current = loadManualQuotes(context).toMutableMap()
+    fun clearManualQuote(
+        context: Context,
+        stationId: String,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
+        val current = loadManualQuotes(context, fuelType).toMutableMap()
         if (current.remove(stationId) != null) {
-            persistManualMap(context, current)
+            persistManualMap(context, current, fuelType)
         }
     }
 
-    private fun persistManualMap(context: Context, map: Map<String, ManualPriceEntry>) {
+    fun clearAllManualQuotesForStation(context: Context, stationId: String) {
+        FuelType.entries.forEach { ft -> clearManualQuote(context, stationId, ft) }
+    }
+
+    private fun persistManualMap(
+        context: Context,
+        map: Map<String, ManualPriceEntry>,
+        fuelType: FuelType
+    ) {
         val obj = JSONObject()
         map.forEach { (id, entry) ->
             obj.put(
@@ -170,13 +208,16 @@ object StationStore {
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_MANUAL_QUOTES, obj.toString())
+            .putString(manualKey(fuelType), obj.toString())
             .apply()
     }
 
-    fun loadCachedQuotes(context: Context): Map<String, CachedStationQuote> {
+    fun loadCachedQuotes(
+        context: Context,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): Map<String, CachedStationQuote> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_CACHED_QUOTES, null) ?: return emptyMap()
+        val raw = prefs.getString(cachedKey(fuelType), null) ?: return emptyMap()
         return try {
             val obj = JSONObject(raw)
             val map = linkedMapOf<String, CachedStationQuote>()
@@ -197,7 +238,7 @@ object StationStore {
                     stationId = k,
                     source = src,
                     priceEur = pr,
-                    fuelName = item.optString("fuelName", "Αμόλυβδη 95"),
+                    fuelName = item.optString("fuelName", fuelType.fullLabel),
                     declaredAtEpochMs = if (tsRaw > 0L) tsRaw else null,
                     isRegular95 = item.optBoolean("isRegular95", true)
                 )
@@ -208,7 +249,11 @@ object StationStore {
         }
     }
 
-    fun saveCachedQuotes(context: Context, quotes: Map<String, CachedStationQuote>) {
+    fun saveCachedQuotes(
+        context: Context,
+        quotes: Map<String, CachedStationQuote>,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
         val obj = JSONObject()
         quotes.forEach { (id, q) ->
             obj.put(
@@ -224,7 +269,7 @@ object StationStore {
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_CACHED_QUOTES, obj.toString())
+            .putString(cachedKey(fuelType), obj.toString())
             .apply()
     }
 }

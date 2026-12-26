@@ -21,13 +21,14 @@ object DualPriceRepository {
         manualEntry: ManualPriceEntry?,
         cachedEntry: CachedStationQuote?,
         deixtoError: String?,
-        fuelmapError: String?
+        fuelmapError: String?,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): LiveStationQuote {
         val manualQuote = manualEntry?.let {
             SourcePriceQuote(
                 source = PriceSource.MANUAL,
                 priceEur = it.priceEur,
-                fuelName = "Χειροκίνητη καταχώριση (95)",
+                fuelName = "Χειροκίνητη καταχώριση (${fuelType.shortLabel})",
                 declaredAtEpochMs = it.updatedAtEpochMs,
                 uploadedAtRaw = null,
                 isRegular95 = true,
@@ -93,7 +94,7 @@ val debugLine = ""
             )
         }
 
-        val errSummary = "Δεν βρέθηκε διαθέσιμη τιμή 95"
+        val errSummary = "Δεν βρέθηκε διαθέσιμη τιμή (${fuelType.shortLabel})"
 
         if (cachedEntry != null) {
             val (displayDt, ageH) = GeoMatchUtils.formatTimestampAthens(cachedEntry.declaredAtEpochMs)
@@ -141,6 +142,7 @@ val debugLine = ""
     suspend fun fetchAllStationsDual(
         context: Context,
         stations: List<SavedStation>,
+        fuelType: FuelType = FuelType.UNLEADED_95,
         forceRefresh: Boolean = false
     ): RefreshBatchResult =
         withContext(Dispatchers.IO) {
@@ -151,8 +153,8 @@ val debugLine = ""
                 FuelmapClient.warmUpMetaVersion(forceRefresh = forceRefresh)
             }
 
-            val manualMap = StationStore.loadManualQuotes(context)
-            val cacheMap = StationStore.loadCachedQuotes(context).toMutableMap()
+            val manualMap = StationStore.loadManualQuotes(context, fuelType)
+            val cacheMap = StationStore.loadCachedQuotes(context, fuelType).toMutableMap()
 
             data class StationOutcome(
                 val quote: LiveStationQuote,
@@ -163,8 +165,8 @@ val debugLine = ""
 
             val outcomes = stations.map { st ->
                 async {
-                    val dDef = async { FuelGrClient.fetchStationQuote(st, forceRefresh = forceRefresh) }
-                    val fDef = async { FuelmapClient.fetchStationQuote(st, forceRefresh = forceRefresh) }
+                    val dDef = async { FuelGrClient.fetchStationQuote(st, fuelType = fuelType, forceRefresh = forceRefresh) }
+                    val fDef = async { FuelmapClient.fetchStationQuote(st, fuelType = fuelType, forceRefresh = forceRefresh) }
                     val dRes = dDef.await()
                     val fRes = fDef.await()
 
@@ -175,7 +177,8 @@ val debugLine = ""
                         manualEntry = manualMap[st.id],
                         cachedEntry = cacheMap[st.id],
                         deixtoError = dRes.error,
-                        fuelmapError = fRes.error
+                        fuelmapError = fRes.error,
+                        fuelType = fuelType
                     )
 
                     val toCache = if (
@@ -186,7 +189,7 @@ val debugLine = ""
                             stationId = st.id,
                             source = best.winningSource,
                             priceEur = best.priceEur,
-                            fuelName = best.fuelName ?: "Αμόλυβδη 95",
+                            fuelName = best.fuelName ?: fuelType.fullLabel,
                             declaredAtEpochMs = best.declaredAtEpochMs,
                             isRegular95 = best.isRegular95
                         )
@@ -211,7 +214,7 @@ val debugLine = ""
                 }
             }
             if (cacheChanged) {
-                StationStore.saveCachedQuotes(context, cacheMap)
+                StationStore.saveCachedQuotes(context, cacheMap, fuelType)
             }
 
             val stationById = latestStations.associateBy { it.id }
@@ -225,18 +228,22 @@ val debugLine = ""
             RefreshBatchResult(sortedQuotes, latestStations)
         }
 
-    suspend fun searchNearbyMerged(lat: Double, lon: Double): List<NearbyStationCandidate> =
+    suspend fun searchNearbyMerged(
+        lat: Double,
+        lon: Double,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): List<NearbyStationCandidate> =
         withContext(Dispatchers.IO) {
             val dNearDef = async {
                 try {
-                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 5)
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 5, fuelType = fuelType)
                 } catch (_: Exception) {
                     emptyList()
                 }
             }
             val dWideDef = async {
                 try {
-                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 25)
+                    FuelGrClient.searchNearbyRaw(lat, lon, radiusKm = 25, fuelType = fuelType)
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -280,7 +287,7 @@ val debugLine = ""
                         address = d.address,
                         lat = d.lat,
                         lon = d.lon,
-                        previewPrice95 = d.previewPrice95 ?: bestFm?.previewPrice,
+                        previewPrice95 = d.previewPrice95 ?: if (fuelType == FuelType.UNLEADED_95) bestFm?.previewPrice else null,
                         previewSourcesLabel = srcLabel,
                         distanceKm = if (distKm < 900) distKm else null
                     )
@@ -299,7 +306,7 @@ val debugLine = ""
                         address = fm.address,
                         lat = fm.lat,
                         lon = fm.lon,
-                        previewPrice95 = fm.previewPrice,
+                        previewPrice95 = if (fuelType == FuelType.UNLEADED_95) fm.previewPrice else null,
                         previewSourcesLabel = "",
                         distanceKm = if (distKm < 900) distKm else null
                     )

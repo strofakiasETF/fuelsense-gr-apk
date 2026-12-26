@@ -64,6 +64,7 @@ private enum class AccuracyTab {
 @Composable
 fun LiveTrackingDialog(
     tankLiters: Double,
+    fuelType: FuelType = FuelType.UNLEADED_95,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -74,34 +75,35 @@ fun LiveTrackingDialog(
     var liveWindowDays by remember { mutableStateOf(21) }
     var horizonFilter by remember { mutableStateOf<Int?>(null) }
 
-    var liveReport by remember { mutableStateOf<LiveTrackingReport?>(null) }
-    var backtestReport by remember { mutableStateOf<LiveTrackingReport?>(null) }
-    var backtestLoading by remember { mutableStateOf(false) }
-    var backtestUnavailable by remember { mutableStateOf(false) }
-    var copiedNotice by remember { mutableStateOf(false) }
+    var liveReport by remember(fuelType) { mutableStateOf<LiveTrackingReport?>(null) }
+    var backtestReport by remember(fuelType) { mutableStateOf<LiveTrackingReport?>(null) }
+    var backtestLoading by remember(fuelType) { mutableStateOf(false) }
+    var backtestUnavailable by remember(fuelType) { mutableStateOf(false) }
+    var copiedNotice by remember(fuelType) { mutableStateOf(false) }
 
-    // Load Live report whenever period selector changes (21d / 30d / 90d)
-    LaunchedEffect(liveWindowDays) {
+    // Load Live report whenever period selector or fuel changes (21d / 30d / 90d)
+    LaunchedEffect(liveWindowDays, fuelType) {
         copiedNotice = false
         liveReport = withContext(Dispatchers.IO) {
-            val hist = LocalCacheAndBackupStore.loadMarketHistory(context)
+            val hist = LocalCacheAndBackupStore.loadMarketHistory(context, fuelType)
             val retailMap = hist?.retail ?: TreeMap<LocalDate, Double>()
             ForecastHistoryStore.evaluateDetailedReport(
                 context = context,
                 retailRaw = retailMap,
                 windowDays = liveWindowDays,
-                maxEntries = Int.MAX_VALUE
+                maxEntries = Int.MAX_VALUE,
+                fuelType = fuelType
             )
         }
     }
 
     // Lazily compute strictly out-of-sample 30-day rolling backtest when user opens Backtest tab
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(activeTab, fuelType) {
         copiedNotice = false
         if (activeTab == AccuracyTab.BACKTEST_30D && backtestReport == null && !backtestUnavailable) {
             backtestLoading = true
             val computed = withContext(Dispatchers.IO) {
-                val hist = LocalCacheAndBackupStore.loadMarketHistory(context)
+                val hist = LocalCacheAndBackupStore.loadMarketHistory(context, fuelType)
                 if (hist == null) {
                     null
                 } else {
@@ -110,7 +112,8 @@ fun LiveTrackingDialog(
                         brentRaw = hist.brent,
                         rbobRaw = hist.rbob,
                         fxRaw = hist.fx,
-                        days = 30
+                        days = 30,
+                        fuelType = fuelType
                     )
                 }
             }
@@ -145,7 +148,7 @@ fun LiveTrackingDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ΕΛΕΓΧΟΣ ΑΚΡΙΒΕΙΑΣ",
+                            text = "ΕΛΕΓΧΟΣ ΑΚΡΙΒΕΙΑΣ · ${fuelType.upperShortLabel}",
                             color = theme.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
@@ -774,7 +777,8 @@ fun LiveTrackingDialog(
                                     val txt = ForecastHistoryStore.buildShareableReportText(
                                         report = r,
                                         tankLiters = tankLiters,
-                                        isBacktest = isBacktestTab
+                                        isBacktest = isBacktestTab,
+                                        fuelType = fuelType
                                     )
                                     clipboard.setText(AnnotatedString(txt))
                                     copiedNotice = true

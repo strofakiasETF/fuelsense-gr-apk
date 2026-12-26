@@ -35,10 +35,8 @@ object ForecastEngine {
     private const val DEFAULT_EFK_EUR_L = 0.700
     private const val MEMORY_CACHE_TTL_MS = 15L * 60L * 1000L
 
-    @Volatile
-    private var lastCachedResult: MarketForecastResult? = null
-    @Volatile
-    private var lastCachedAtMs: Long = 0L
+    private val lastCachedResultByFuel = java.util.concurrent.ConcurrentHashMap<FuelType, MarketForecastResult>()
+    private val lastCachedAtMsByFuel = java.util.concurrent.ConcurrentHashMap<FuelType, Long>()
 
     private data class HorizonModel(
         val days: Int,
@@ -152,11 +150,12 @@ object ForecastEngine {
         brentRaw: TreeMap<LocalDate, Double>,
         rbobRaw: TreeMap<LocalDate, Double>,
         fxRaw: TreeMap<LocalDate, Double>,
+        fuelType: FuelType,
         forceRefresh: Boolean
     ): LoadedModelBundle {
-        val cachedJson = ForecastHistoryStore.loadLocalModelJson(context)
+        val cachedJson = ForecastHistoryStore.loadLocalModelJson(context, fuelType)
         val cachedBundle = cachedJson?.let { runCatching { parseModelBundle(it) }.getOrNull() }
-        val isFresh = ForecastHistoryStore.isLocalModelCacheFresh(context)
+        val isFresh = ForecastHistoryStore.isLocalModelCacheFresh(context, fuelType)
         val latestRetailIso = retailRaw.lastKey().toString()
 
         val shouldTrain = cachedBundle == null ||
@@ -167,27 +166,29 @@ object ForecastEngine {
             return cachedBundle
         }
 
-        // Train locally on-device using 2-year aligned data
+        // Train locally on-device using 2-year aligned data for the selected fuelType
         runCatching {
-            val trainedJson = OnDeviceTrainer.trainModelJson(retailRaw, brentRaw, rbobRaw, fxRaw)
+            val trainedJson = OnDeviceTrainer.trainModelJson(retailRaw, brentRaw, rbobRaw, fxRaw, fuelType)
             if (trainedJson != null) {
                 val parsed = parseModelBundle(trainedJson)
-                ForecastHistoryStore.saveLocalModelJson(context, trainedJson)
+                ForecastHistoryStore.saveLocalModelJson(context, trainedJson, fuelType)
                 return parsed
             }
         }
 
-        // Fallback 1: any previously trained local model
+        // Fallback 1: any previously trained local model for this fuelType
         if (cachedBundle != null) return cachedBundle
 
-        // Fallback 2: bundled assets (v6 if present, else v5)
-        for (assetName in listOf("model_params-v6.json", "model_params-v5.json")) {
-            runCatching {
-                val txt = context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                return parseModelBundle(txt)
+        // Fallback 2: bundled assets (only valid for Unleaded 95)
+        if (fuelType == FuelType.UNLEADED_95) {
+            for (assetName in listOf("model_params-v6.json", "model_params-v5.json")) {
+                runCatching {
+                    val txt = context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    return parseModelBundle(txt)
+                }
             }
         }
-        throw IllegalStateException("Δεν βρέθηκαν παράμετροι μοντέλου")
+        throw IllegalStateException("Ανεπαρκή δεδομένα για εκπαίδευση μοντέλου (${fuelType.shortLabel})")
     }
 
     private fun fetchYahooDailyClose(symbol: String, rangeStr: String = "2y"): TreeMap<LocalDate, Double> {
@@ -209,14 +210,39 @@ object ForecastEngine {
         return out
     }
 
-    private fun fetchGreeceRetailDaily(): TreeMap<LocalDate, Double> {
+    private fun resolveFuelColumnIndex(rawHeader: List<String>, fuelType: FuelType): Int {
+        val lower = rawHeader.map { it.trim().lowercase() }
+        if (fuelType == FuelType.UNLEADED_95) {
+            return lower.indexOfFirst { it.contains("95") && !it.contains("100") }.takeIf { it >= 0 } ?: 3
+        }
+        val norm = rawHeader.map { GeoMatchUtils.stripAccentsUpper(it) }
+        val isHeating: (String) -> Boolean = { h ->
+            h.contains("ΘΕΡΜ") || h.contains("THERM") || h.contains("HEAT") ||
+                h.contains("ΟΙΚ") || h.contains("HOME") || h.contains("ΝΑΥΤ") || h.contains("MARINE")
+        }
+        val isDieselWord: (String) -> Boolean = { h ->
+            h.contains("DIESEL") || h.contains("ΝΤΙΖΕΛ") || h.contains("ΠΕΤΡΕΛ") || h.contains("GASOIL")
+        }
+        val isMotorWord: (String) -> Boolean = { h ->
+            h.contains("ΚΙΝ") || h.contains("KINIS") || h.contains("KINIT") ||
+                h.contains("AUTO") || h.contains("MOTOR") || h.contains("ROAD") || h.contains("ΚΥΚΛ")
+        }
+        norm.indexOfFirst { isDieselWord(it) && isMotorWord(it) && !isHeating(it) }
+            .takeIf { it >= 0 }?.let { return it }
+        norm.indexOfFirst { isDieselWord(it) && !isHeating(it) && !it.contains("95") && !it.contains("100") }
+            .takeIf { it >= 0 }?.let { return it }
+        throw IllegalStateException("Δεν βρέθηκε στήλη Diesel Κίνησης στο ιστορικό τιμών")
+    }
+
+    private fun fetchGreeceRetailDaily(fuelType: FuelType = FuelType.UNLEADED_95): TreeMap<LocalDate, Double> {
         val csv = httpGet(IMMED_CSV_URL)
         val lines = csv.lineSequence().filter { it.isNotBlank() }.toList()
         if (lines.size < 200) throw IllegalStateException("Ανεπαρκή ιστορικά δεδομένα τιμών")
 
-        val header = lines.first().split(",").map { it.trim().lowercase() }
-        val dateIdx = header.indexOfFirst { it.contains("date") }.takeIf { it >= 0 } ?: 0
-        val u95Idx = header.indexOfFirst { it.contains("95") && !it.contains("100") }.takeIf { it >= 0 } ?: 3
+        val rawHeader = lines.first().split(",")
+        val header = rawHeader.map { it.trim().lowercase() }
+        val dateIdx = header.indexOfFirst { it.contains("date") || it.contains("ημερ") }.takeIf { it >= 0 } ?: 0
+        val fuelIdx = resolveFuelColumnIndex(rawHeader, fuelType)
 
         val fmt2 = DateTimeFormatter.ofPattern("dd-MM-yy")
         val fmt4 = DateTimeFormatter.ofPattern("yyyy-MM-dd")
@@ -224,9 +250,9 @@ object ForecastEngine {
 
         for (i in 1 until lines.size) {
             val parts = lines[i].split(",")
-            if (parts.size <= max(dateIdx, u95Idx)) continue
+            if (parts.size <= max(dateIdx, fuelIdx)) continue
             val dStr = parts[dateIdx].trim()
-            val pVal = parts[u95Idx].trim().replace(",", ".").toDoubleOrNull() ?: continue
+            val pVal = parts[fuelIdx].trim().replace(",", ".").toDoubleOrNull() ?: continue
             if (pVal !in 0.80..3.50) continue
             val dt = try {
                 if (dStr.length == 8 && dStr[2] == '-') LocalDate.parse(dStr, fmt2)
@@ -243,7 +269,10 @@ object ForecastEngine {
      * Best-effort optional same-day check against the Ministry of Development daily bulletin (fuelprices.gr).
      * Strictly guarded by sanity bounds so it can only improve freshness and never break forecasts.
      */
-    private fun tryFetchMinistryBulletinNowcast(referenceRetailEur: Double): BulletinNowcast? {
+    private fun tryFetchMinistryBulletinNowcast(
+        referenceRetailEur: Double,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): BulletinNowcast? {
         return runCatching {
             val html = runCatching {
                 httpGet("https://www.fuelprices.gr/deltia_d.view", timeoutMs = 3500)
@@ -262,12 +291,18 @@ object ForecastEngine {
                 }.getOrNull()
             }.maxOrNull() ?: return@runCatching null
 
-            // Match Unleaded 95 row value (e.g. "95 οκτ" ... "1,852" or "1.852")
-            val u95Regex = Regex(
-                """(?:Αμόλυβδη\s*95|95\s*οκτ)[\s\S]{0,160}?([12][.,]\d{3})""",
-                RegexOption.IGNORE_CASE
-            )
-            val m = u95Regex.find(html) ?: return@runCatching null
+            val fuelRegex = if (fuelType == FuelType.DIESEL) {
+                Regex(
+                    """(?:Diesel\s*Κ[ιί]νησης|Πετρ[εέ]λαιο\s*Κ[ιί]νησης)[\s\S]{0,160}?([12][.,]\d{3})""",
+                    RegexOption.IGNORE_CASE
+                )
+            } else {
+                Regex(
+                    """(?:Αμόλυβδη\s*95|95\s*οκτ)[\s\S]{0,160}?([12][.,]\d{3})""",
+                    RegexOption.IGNORE_CASE
+                )
+            }
+            val m = fuelRegex.find(html) ?: return@runCatching null
             val parsedPrice = m.groupValues[1].replace(",", ".").toDoubleOrNull() ?: return@runCatching null
             if (parsedPrice !in 1.00..3.20) return@runCatching null
             if (abs(parsedPrice - referenceRetailEur) > 0.12) return@runCatching null
@@ -531,20 +566,22 @@ object ForecastEngine {
     suspend fun computeMarketForecast(
         context: Context,
         fillSelection: FillSelection,
+        fuelType: FuelType = FuelType.UNLEADED_95,
         forceRefresh: Boolean = false,
         cheapestStationPriceEur: Double? = null
     ): MarketForecastResult =
         withContext(Dispatchers.IO) {
-            // Serve 15-min memory cache when not force-refreshing
-            val cached = lastCachedResult
+            // Serve 15-min per-fuel memory cache when not force-refreshing
+            val cached = lastCachedResultByFuel[fuelType]
+            val cachedAt = lastCachedAtMsByFuel[fuelType] ?: 0L
             if (!forceRefresh && cached != null && cached.error == null &&
-                (System.currentTimeMillis() - lastCachedAtMs) < MEMORY_CACHE_TTL_MS
+                (System.currentTimeMillis() - cachedAt) < MEMORY_CACHE_TTL_MS
             ) {
                 return@withContext rescaleForFillSelection(cached, fillSelection, cheapestStationPriceEur)
             }
 
             try {
-                val diskHist = LocalCacheAndBackupStore.loadMarketHistory(context)
+                val diskHist = LocalCacheAndBackupStore.loadMarketHistory(context, fuelType)
                 val nowMs = System.currentTimeMillis()
                 val diskYahooFresh = diskHist != null &&
                     (nowMs - diskHist.savedAtMs) < 7L * 24L * 3600L * 1000L &&
@@ -555,12 +592,13 @@ object ForecastEngine {
                     diskHist.retail.size >= 400
 
                 val yahooRange = if (diskYahooFresh) "1mo" else "2y"
+                val benchmarkSymbol = fuelType.yahooBenchmark
 
                 val retailDef = async {
                     if (diskRetailFresh && diskHist != null) {
                         TreeMap(diskHist.retail) to diskHist.retailSavedAtMs
                     } else {
-                        val fresh = fetchGreeceRetailDaily()
+                        val fresh = fetchGreeceRetailDaily(fuelType)
                         fresh to System.currentTimeMillis()
                     }
                 }
@@ -576,10 +614,10 @@ object ForecastEngine {
                 val rbobDef = async {
                     if (diskYahooFresh && diskHist != null) {
                         val merged = TreeMap(diskHist.rbob)
-                        runCatching { fetchYahooDailyClose("RB=F", yahooRange) }.getOrNull()?.let { merged.putAll(it) }
+                        runCatching { fetchYahooDailyClose(benchmarkSymbol, yahooRange) }.getOrNull()?.let { merged.putAll(it) }
                         merged
                     } else {
-                        fetchYahooDailyClose("RB=F", "2y")
+                        fetchYahooDailyClose(benchmarkSymbol, "2y")
                     }
                 }
                 val fxDef = async {
@@ -603,7 +641,8 @@ object ForecastEngine {
                     brent = brentRaw,
                     rbob = rbobRaw,
                     fx = fxRaw,
-                    retailSavedAtMs = retailFetchedAtMs
+                    retailSavedAtMs = retailFetchedAtMs,
+                    fuelType = fuelType
                 )
 
                 val bundle = loadOrTrainModels(
@@ -612,6 +651,7 @@ object ForecastEngine {
                     brentRaw = brentRaw,
                     rbobRaw = rbobRaw,
                     fxRaw = fxRaw,
+                    fuelType = fuelType,
                     forceRefresh = forceRefresh
                 )
 
@@ -621,7 +661,7 @@ object ForecastEngine {
                 var wholesaleMention = false
                 val immedLastDate = retailRaw.lastKey()
                 val immedLastPrice = retailRaw[immedLastDate] ?: 1.80
-                val nowcast = tryFetchMinistryBulletinNowcast(immedLastPrice)
+                val nowcast = tryFetchMinistryBulletinNowcast(immedLastPrice, fuelType)
                 if (nowcast != null && nowcast.date.isAfter(immedLastDate)) {
                     retailRaw[nowcast.date] = nowcast.retailAvg95
                     wholesaleMention = nowcast.wholesaleUsed
@@ -917,7 +957,7 @@ object ForecastEngine {
                 val todayEstPrice = (curRetailGross + todayBridgeDelta).coerceIn(0.80, 3.50)
 
                 // Compute live error-learning feedback (dampened Bias Correction + Live MAE blending)
-                val liveCalib = ForecastHistoryStore.computeLiveCalibration(context, retailRaw, windowDays = 30)
+                val liveCalib = ForecastHistoryStore.computeLiveCalibration(context, retailRaw, windowDays = 30, fuelType = fuelType)
                 if (liveCalib.biasApplied || liveCalib.liveMaeApplied) {
                     diagnostics.add("Live προσαρμογή σφάλματος ενεργή")
                 }
@@ -1133,9 +1173,10 @@ object ForecastEngine {
                     anchorDate = retailLastDate,
                     anchorRetailEur = curRetailGross,
                     lagDays = retailLagDays,
-                    signalName = decision.signal.name
+                    signalName = decision.signal.name,
+                    fuelType = fuelType
                 )
-                val liveScorecard = ForecastHistoryStore.evaluateAndScore(context, retailRaw)
+                val liveScorecard = ForecastHistoryStore.evaluateAndScore(context, retailRaw, fuelType = fuelType)
 
                 val res = MarketForecastResult(
                     refDate = endDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
@@ -1166,11 +1207,12 @@ object ForecastEngine {
                     refThresholdEurL = decision.refThreshold,
                     chartPoints = chartPoints,
                     hasDirect10dModel = hasDirect10d,
-                    internationalPoints30d = internationalPoints30d
+                    internationalPoints30d = internationalPoints30d,
+                    fuelType = fuelType
                 )
-                lastCachedResult = res
-                lastCachedAtMs = System.currentTimeMillis()
-                LocalCacheAndBackupStore.saveForecastResult(context, res)
+                lastCachedResultByFuel[fuelType] = res
+                lastCachedAtMsByFuel[fuelType] = System.currentTimeMillis()
+                LocalCacheAndBackupStore.saveForecastResult(context, res, fuelType)
                 res
             } catch (e: Exception) {
                 MarketForecastResult(
@@ -1189,7 +1231,8 @@ object ForecastEngine {
                     horizons = emptyList(),
                     error = e.message,
                     confidenceLevel = ConfidenceLevel.LOW,
-                    confidenceScore = 0
+                    confidenceScore = 0,
+                    fuelType = fuelType
                 )
             }
         }

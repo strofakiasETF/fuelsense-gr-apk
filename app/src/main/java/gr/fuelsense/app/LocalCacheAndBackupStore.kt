@@ -30,14 +30,27 @@ object LocalCacheAndBackupStore {
     private const val MARKET_HISTORY_FILE = "market_history_v1.json"
     private const val MAX_HISTORY_ENTRIES = 820
 
-    fun loadLastRefreshTimestamp(context: Context): Long {
+    private fun lastRefreshKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_LAST_REFRESH_MS else "last_stations_refresh_${fuelType.storageKey}_ms"
+
+    private fun forecastCacheFilename(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) FORECAST_CACHE_FILE else "last_forecast_${fuelType.storageKey}_v1.json"
+
+    private fun marketHistoryFilename(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) MARKET_HISTORY_FILE else "market_history_${fuelType.storageKey}_v1.json"
+
+    fun loadLastRefreshTimestamp(context: Context, fuelType: FuelType = FuelType.UNLEADED_95): Long {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getLong(KEY_LAST_REFRESH_MS, 0L)
+        return prefs.getLong(lastRefreshKey(fuelType), 0L)
     }
 
-    fun saveLastRefreshTimestamp(context: Context, epochMs: Long) {
+    fun saveLastRefreshTimestamp(
+        context: Context,
+        epochMs: Long,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit().putLong(KEY_LAST_REFRESH_MS, epochMs).apply()
+        prefs.edit().putLong(lastRefreshKey(fuelType), epochMs).apply()
     }
 
     /**
@@ -46,11 +59,12 @@ object LocalCacheAndBackupStore {
      */
     fun buildCachedStationQuotes(
         context: Context,
-        stations: List<SavedStation>
+        stations: List<SavedStation>,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): List<LiveStationQuote> {
         if (stations.isEmpty()) return emptyList()
-        val manualMap = StationStore.loadManualQuotes(context)
-        val cacheMap = StationStore.loadCachedQuotes(context)
+        val manualMap = StationStore.loadManualQuotes(context, fuelType)
+        val cacheMap = StationStore.loadCachedQuotes(context, fuelType)
         val result = stations.map { st ->
             val manual = manualMap[st.id]
             val cached = cacheMap[st.id]
@@ -61,7 +75,7 @@ object LocalCacheAndBackupStore {
                     LiveStationQuote(
                         station = st,
                         priceEur = manual.priceEur,
-                        fuelName = cached?.fuelName ?: "Αμόλυβδη 95",
+                        fuelName = cached?.fuelName ?: fuelType.fullLabel,
                         winningSource = PriceSource.MANUAL,
                         declaredAtEpochMs = manual.updatedAtEpochMs,
                         uploadedAtDisplay = dt,
@@ -104,11 +118,16 @@ object LocalCacheAndBackupStore {
     // -----------------------------------------------------------------------
     // Last MarketForecastResult Disk Cache
     // -----------------------------------------------------------------------
-    fun saveForecastResult(context: Context, res: MarketForecastResult) {
+    fun saveForecastResult(
+        context: Context,
+        res: MarketForecastResult,
+        fuelType: FuelType = res.fuelType
+    ) {
         if (res.error != null || res.horizons.isEmpty()) return
         runCatching {
             val root = JSONObject().apply {
                 put("savedAtMs", System.currentTimeMillis())
+                put("fuelType", fuelType.storageKey)
                 put("refDate", res.refDate)
                 put("latestRetailAvgEur", res.latestRetailAvgEur)
                 put("latestBrentUsd", res.latestBrentUsd)
@@ -194,14 +213,17 @@ object LocalCacheAndBackupStore {
                 }
                 put("internationalPoints30d", iArr)
             }
-            val file = File(context.filesDir, FORECAST_CACHE_FILE)
+            val file = File(context.filesDir, forecastCacheFilename(fuelType))
             file.writeText(root.toString(), Charsets.UTF_8)
         }
     }
 
-    fun loadForecastResult(context: Context): Pair<MarketForecastResult, Long>? {
+    fun loadForecastResult(
+        context: Context,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): Pair<MarketForecastResult, Long>? {
         return runCatching {
-            val file = File(context.filesDir, FORECAST_CACHE_FILE)
+            val file = File(context.filesDir, forecastCacheFilename(fuelType))
             if (!file.exists()) return null
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val savedAtMs = root.optLong("savedAtMs", 0L)
@@ -312,7 +334,8 @@ object LocalCacheAndBackupStore {
                 refThresholdEurL = root.optDouble("refThresholdEurL", 0.004),
                 chartPoints = chartPts,
                 hasDirect10dModel = root.optBoolean("hasDirect10dModel", false),
-                internationalPoints30d = intlPts
+                internationalPoints30d = intlPts,
+                fuelType = FuelType.fromKey(root.optString("fuelType", fuelType.storageKey))
             )
             result to savedAtMs
         }.getOrNull()
@@ -346,9 +369,12 @@ object LocalCacheAndBackupStore {
         return map
     }
 
-    fun loadMarketHistory(context: Context): CachedMarketHistory? {
+    fun loadMarketHistory(
+        context: Context,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): CachedMarketHistory? {
         return runCatching {
-            val file = File(context.filesDir, MARKET_HISTORY_FILE)
+            val file = File(context.filesDir, marketHistoryFilename(fuelType))
             if (!file.exists()) return null
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val savedAtMs = root.optLong("savedAtMs", 0L)
@@ -370,7 +396,8 @@ object LocalCacheAndBackupStore {
         brent: TreeMap<LocalDate, Double>,
         rbob: TreeMap<LocalDate, Double>,
         fx: TreeMap<LocalDate, Double>,
-        retailSavedAtMs: Long
+        retailSavedAtMs: Long,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ) {
         if (retail.size < 200 || brent.size < 200 || rbob.size < 200 || fx.size < 200) return
         runCatching {
@@ -382,7 +409,7 @@ object LocalCacheAndBackupStore {
                 put("rbob", encodeSeries(rbob))
                 put("fx", encodeSeries(fx))
             }
-            val file = File(context.filesDir, MARKET_HISTORY_FILE)
+            val file = File(context.filesDir, marketHistoryFilename(fuelType))
             file.writeText(root.toString(), Charsets.UTF_8)
         }
     }
@@ -406,24 +433,31 @@ object LocalCacheAndBackupStore {
             })
         }
 
-        val manualMap = StationStore.loadManualQuotes(context)
-        val manualObj = JSONObject()
-        manualMap.forEach { (id, entry) ->
-            manualObj.put(id, JSONObject().apply {
-                put("priceEur", entry.priceEur)
-                put("updatedAtEpochMs", entry.updatedAtEpochMs)
-            })
+        fun encodeManualMap(map: Map<String, ManualPriceEntry>): JSONObject {
+            val obj = JSONObject()
+            map.forEach { (id, entry) ->
+                obj.put(id, JSONObject().apply {
+                    put("priceEur", entry.priceEur)
+                    put("updatedAtEpochMs", entry.updatedAtEpochMs)
+                })
+            }
+            return obj
         }
+        val manualObj = encodeManualMap(StationStore.loadManualQuotes(context, FuelType.UNLEADED_95))
+        val manualDieselObj = encodeManualMap(StationStore.loadManualQuotes(context, FuelType.DIESEL))
 
         val fillSel = StationStore.loadFillSelection(context)
-        val (forecastLogRaw, stationHistoryRaw) = ForecastHistoryStore.exportRawJson(context)
+        val (forecastLogRaw, stationHistoryRaw) = ForecastHistoryStore.exportRawJson(context, FuelType.UNLEADED_95)
+        val (forecastLogDieselRaw, stationHistoryDieselRaw) = ForecastHistoryStore.exportRawJson(context, FuelType.DIESEL)
 
         val root = JSONObject().apply {
             put("app", "FuelSenseGR")
-            put("backupVersion", 1)
+            put("backupVersion", 2)
             put("exportedAtMs", System.currentTimeMillis())
+            put("selectedFuelType", StationStore.loadSelectedFuelType(context).storageKey)
             put("stations", stationsArr)
             put("manualQuotes", manualObj)
+            put("manualQuotesDiesel", manualDieselObj)
             put("fillSelection", JSONObject().apply {
                 put("mode", fillSel.mode.storageKey)
                 put("liters", fillSel.liters)
@@ -434,6 +468,8 @@ object LocalCacheAndBackupStore {
             put("refreshMode", ThemeStore.loadRefreshMode(context).storageKey)
             if (!forecastLogRaw.isNullOrBlank()) put("forecastLogRaw", forecastLogRaw)
             if (!stationHistoryRaw.isNullOrBlank()) put("stationHistoryRaw", stationHistoryRaw)
+            if (!forecastLogDieselRaw.isNullOrBlank()) put("forecastLogDieselRaw", forecastLogDieselRaw)
+            if (!stationHistoryDieselRaw.isNullOrBlank()) put("stationHistoryDieselRaw", stationHistoryDieselRaw)
         }
         return root.toString(2)
     }
@@ -470,7 +506,8 @@ object LocalCacheAndBackupStore {
                 restoredStationsCount = capped.size
             }
 
-            root.optJSONObject("manualQuotes")?.let { mObj ->
+            fun restoreManuals(mObj: JSONObject?, ft: FuelType) {
+                if (mObj == null) return
                 val keys = mObj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
@@ -478,9 +515,14 @@ object LocalCacheAndBackupStore {
                     val pr = item.optDouble("priceEur", Double.NaN)
                     val ts = item.optLong("updatedAtEpochMs", System.currentTimeMillis())
                     if (!pr.isNaN() && pr in 0.8..3.5) {
-                        StationStore.saveManualQuote(context, k, pr, ts)
+                        StationStore.saveManualQuote(context, k, pr, ts, ft)
                     }
                 }
+            }
+            restoreManuals(root.optJSONObject("manualQuotes"), FuelType.UNLEADED_95)
+            restoreManuals(root.optJSONObject("manualQuotesDiesel"), FuelType.DIESEL)
+            root.optString("selectedFuelType", "").takeIf { it.isNotBlank() }?.let {
+                StationStore.saveSelectedFuelType(context, FuelType.fromKey(it))
             }
 
             root.optJSONObject("fillSelection")?.let { fObj ->
@@ -502,7 +544,10 @@ object LocalCacheAndBackupStore {
 
             val fLog = root.optString("forecastLogRaw", "").takeIf { it.isNotBlank() }
             val sHist = root.optString("stationHistoryRaw", "").takeIf { it.isNotBlank() }
-            ForecastHistoryStore.importRawJson(context, fLog, sHist)
+            ForecastHistoryStore.importRawJson(context, fLog, sHist, FuelType.UNLEADED_95)
+            val fLogD = root.optString("forecastLogDieselRaw", "").takeIf { it.isNotBlank() }
+            val sHistD = root.optString("stationHistoryDieselRaw", "").takeIf { it.isNotBlank() }
+            ForecastHistoryStore.importRawJson(context, fLogD, sHistD, FuelType.DIESEL)
 
             BackupRestoreResult(
                 ok = true,

@@ -224,15 +224,45 @@ object GeoMatchUtils {
         return score
     }
 
-    fun classify95ProductTier(productName: String): Int {
+    private val DIESEL_PREMIUM_EXTRA_WORDS = listOf(
+        "avio", "d-force", "dforce", "nitro", "gold", "platinum", "evolution", "diesel+", "diesel plus"
+    )
+    private val HEATING_OR_NON_MOTOR_WORDS = listOf(
+        "θερμαν", "θερμ.", "therm", "heating", "heat", "κατ' οικ", "κατ οικ", "οικιακ", "home",
+        "ναυτιλ", "marine", "αγροτ", "lpg", "υγραερ", "cng", "φυσικο αεριο"
+    )
+
+    fun isHeatingOrMarineFuel(productName: String): Boolean {
+        val norm = stripAccentsUpper(productName).lowercase()
+        return HEATING_OR_NON_MOTOR_WORDS.any { norm.contains(stripAccentsUpper(it).lowercase()) }
+    }
+
+    fun looksLikeAutomotiveDiesel(productName: String): Boolean {
+        val norm = stripAccentsUpper(productName).lowercase()
+        if (norm.isBlank()) return false
+        if (isHeatingOrMarineFuel(norm)) return false
+        if (norm.contains("αμολυβ") || norm.contains("unleaded") || norm.contains("95") || norm.contains("100")) {
+            return false
+        }
+        return norm.contains("diesel") || norm.contains("ντιζελ") || norm.contains("πετρελ")
+    }
+
+    fun classifyFuelProductTier(productName: String, fuelType: FuelType): Int {
         val lo = productName.lowercase()
         if (STRICT_PREMIUM_WORDS.any { lo.contains(it) } || STRICT_PREMIUM_REGEX.containsMatchIn(lo)) {
+            return 2
+        }
+        if (fuelType == FuelType.DIESEL && DIESEL_PREMIUM_EXTRA_WORDS.any { lo.contains(it) }) {
             return 2
         }
         if (SOFT_MARKETING_WORDS.any { lo.contains(it) }) {
             return 1
         }
         return 0
+    }
+
+    fun classify95ProductTier(productName: String): Int {
+        return classifyFuelProductTier(productName, FuelType.UNLEADED_95)
     }
 
     fun formatTimestampAthens(epochMs: Long?, @Suppress("UNUSED_PARAMETER") isEstimated: Boolean = false): Pair<String, Double?> {

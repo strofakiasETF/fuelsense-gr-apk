@@ -196,6 +196,8 @@ fun FuelSenseApp(
     val scope = rememberCoroutineScope()
     val theme = LocalFuelSenseTheme.current
 
+    var selectedFuel by remember { mutableStateOf(StationStore.loadSelectedFuelType(context)) }
+    var activeFuelToken by remember { mutableStateOf(0) }
     var stations by remember { mutableStateOf(StationStore.loadStations(context)) }
     var fillSelection by remember { mutableStateOf(StationStore.loadFillSelection(context)) }
     var quotes by remember { mutableStateOf<List<LiveStationQuote>>(emptyList()) }
@@ -210,7 +212,7 @@ fun FuelSenseApp(
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
 
     var stationPriceJumps by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    var lastStationsRefreshMs by remember { mutableStateOf(LocalCacheAndBackupStore.loadLastRefreshTimestamp(context)) }
+    var lastStationsRefreshMs by remember { mutableStateOf(LocalCacheAndBackupStore.loadLastRefreshTimestamp(context, selectedFuel)) }
     var freshnessTick by remember { mutableStateOf(0) }
 
     // Lightweight foreground-only ticker to keep "Ενημερώθηκε πριν Xλ" accurate while screen is visible
@@ -234,20 +236,26 @@ fun FuelSenseApp(
 
     fun refreshStationsOnly(
         currentStations: List<SavedStation> = stations,
+        fuel: FuelType = selectedFuel,
         forceRefresh: Boolean = true
     ) {
+        val reqToken = activeFuelToken
         scope.launch {
             isLoading = true
             try {
                 val batch = DualPriceRepository.fetchAllStationsDual(
-                    context, currentStations, forceRefresh = forceRefresh
+                    context = context,
+                    stations = currentStations,
+                    fuelType = fuel,
+                    forceRefresh = forceRefresh
                 )
                 val (jumps, nowTs) = withContext(Dispatchers.IO) {
-                    ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
+                    ForecastHistoryStore.recordStationQuotes(context, batch.quotes, fuel)
                     val ts = System.currentTimeMillis()
-                    LocalCacheAndBackupStore.saveLastRefreshTimestamp(context, ts)
-                    ForecastHistoryStore.computeAllStationPriceJumps(context, batch.quotes) to ts
+                    LocalCacheAndBackupStore.saveLastRefreshTimestamp(context, ts, fuel)
+                    ForecastHistoryStore.computeAllStationPriceJumps(context, batch.quotes, fuel) to ts
                 }
+                if (reqToken != activeFuelToken || selectedFuel != fuel) return@launch
                 stations = batch.updatedStations
                 quotes = batch.quotes
                 stationPriceJumps = jumps
@@ -257,7 +265,9 @@ fun FuelSenseApp(
                     ForecastEngine.rescaleForFillSelection(it, fillSelection, cheapestLiveEur)
                 }
             } finally {
-                isLoading = false
+                if (reqToken == activeFuelToken) {
+                    isLoading = false
+                }
             }
         }
     }
@@ -269,8 +279,10 @@ fun FuelSenseApp(
     fun refreshAll(
         currentStations: List<SavedStation> = stations,
         selection: FillSelection = fillSelection,
+        fuel: FuelType = selectedFuel,
         forceMarketRefresh: Boolean = false
     ) {
+        val reqToken = activeFuelToken
         scope.launch {
             isLoading = true
             try {
@@ -279,13 +291,17 @@ fun FuelSenseApp(
 
                 val quotesDeferred = async {
                     DualPriceRepository.fetchAllStationsDual(
-                        context, currentStations, forceRefresh = true
+                        context = context,
+                        stations = currentStations,
+                        fuelType = fuel,
+                        forceRefresh = true
                     )
                 }
                 val forecastDeferred = async {
                     ForecastEngine.computeMarketForecast(
                         context = context,
                         fillSelection = selection,
+                        fuelType = fuel,
                         forceRefresh = forceMarketRefresh,
                         cheapestStationPriceEur = initialCheapest
                     )
@@ -296,11 +312,12 @@ fun FuelSenseApp(
                     val cheapestNow = batch.quotes.mapNotNull { it.priceEur }.minOrNull()
                     latestLiveCheapest = cheapestNow
                     val (jumps, nowTs) = withContext(Dispatchers.IO) {
-                        ForecastHistoryStore.recordStationQuotes(context, batch.quotes)
+                        ForecastHistoryStore.recordStationQuotes(context, batch.quotes, fuel)
                         val ts = System.currentTimeMillis()
-                        LocalCacheAndBackupStore.saveLastRefreshTimestamp(context, ts)
-                        ForecastHistoryStore.computeAllStationPriceJumps(context, batch.quotes) to ts
+                        LocalCacheAndBackupStore.saveLastRefreshTimestamp(context, ts, fuel)
+                        ForecastHistoryStore.computeAllStationPriceJumps(context, batch.quotes, fuel) to ts
                     }
+                    if (reqToken != activeFuelToken || selectedFuel != fuel) return@launch
                     stations = batch.updatedStations
                     quotes = batch.quotes
                     stationPriceJumps = jumps
@@ -313,12 +330,51 @@ fun FuelSenseApp(
                 val applyForecastJob = launch {
                     val rawFc = forecastDeferred.await()
                     val adjusted = ForecastEngine.rescaleForFillSelection(rawFc, selection, latestLiveCheapest)
+                    if (reqToken != activeFuelToken || selectedFuel != fuel) return@launch
                     forecast = adjusted
                 }
 
                 applyQuotesJob.join()
                 applyForecastJob.join()
             } finally {
+                if (reqToken == activeFuelToken) {
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    fun switchFuelType(newFuel: FuelType) {
+        if (newFuel == selectedFuel) return
+        selectedFuel = newFuel
+        activeFuelToken++
+        StationStore.saveSelectedFuelType(context, newFuel)
+        val reqToken = activeFuelToken
+        scope.launch {
+            val (cachedQuotes, cachedFcPair, cachedJumps, cachedRefreshMs) = withContext(Dispatchers.IO) {
+                val cQuotes = LocalCacheAndBackupStore.buildCachedStationQuotes(context, stations, newFuel)
+                val cFc = LocalCacheAndBackupStore.loadForecastResult(context, newFuel)
+                val cJumps = ForecastHistoryStore.computeAllStationPriceJumps(context, cQuotes, newFuel)
+                val cTs = LocalCacheAndBackupStore.loadLastRefreshTimestamp(context, newFuel)
+                QuadData(cQuotes, cFc, cJumps, cTs)
+            }
+            if (reqToken != activeFuelToken || selectedFuel != newFuel) return@launch
+            quotes = cachedQuotes
+            stationPriceJumps = cachedJumps
+            lastStationsRefreshMs = cachedRefreshMs
+            val cheapestCached = cachedQuotes.mapNotNull { it.priceEur }.minOrNull()
+            forecast = cachedFcPair?.first?.let { fcDisk ->
+                ForecastEngine.rescaleForFillSelection(fcDisk, fillSelection, cheapestCached)
+            }
+
+            val hasUsableCache = cachedFcPair != null && (stations.isEmpty() || cachedQuotes.any { it.priceEur != null })
+            val ageMs = if (cachedRefreshMs > 0L) (System.currentTimeMillis() - cachedRefreshMs).coerceAtLeast(0L) else Long.MAX_VALUE
+            val staleForMode = currentRefreshMode != ForegroundRefreshMode.MANUAL &&
+                ageMs >= (currentRefreshMode.minutes.toLong() * 60_000L)
+
+            if (!hasUsableCache || staleForMode) {
+                refreshAll(currentStations = stations, selection = fillSelection, fuel = newFuel, forceMarketRefresh = false)
+            } else {
                 isLoading = false
             }
         }
@@ -364,26 +420,30 @@ fun FuelSenseApp(
             backupStatusMessage = restore.message
             if (restore.ok) {
                 onReloadSettingsFromBackup()
+                val loadedFuel = StationStore.loadSelectedFuelType(context)
                 val loadedStations = StationStore.loadStations(context)
                 val loadedFill = StationStore.loadFillSelection(context)
+                selectedFuel = loadedFuel
+                activeFuelToken++
                 stations = loadedStations
                 fillSelection = loadedFill
                 val cachedQ = withContext(Dispatchers.IO) {
-                    LocalCacheAndBackupStore.buildCachedStationQuotes(context, loadedStations)
+                    LocalCacheAndBackupStore.buildCachedStationQuotes(context, loadedStations, loadedFuel)
                 }
                 quotes = cachedQ
-                refreshAll(currentStations = loadedStations, selection = loadedFill, forceMarketRefresh = false)
+                refreshAll(currentStations = loadedStations, selection = loadedFill, fuel = loadedFuel, forceMarketRefresh = false)
             }
         }
     }
 
     // Startup: Instant disk cache load (<50ms) + foreground-only refresh if stale or missing
     LaunchedEffect(Unit) {
+        val initFuel = selectedFuel
         val (cachedQuotes, cachedFcPair, cachedJumps, cachedRefreshMs) = withContext(Dispatchers.IO) {
-            val cQuotes = LocalCacheAndBackupStore.buildCachedStationQuotes(context, stations)
-            val cFc = LocalCacheAndBackupStore.loadForecastResult(context)
-            val cJumps = ForecastHistoryStore.computeAllStationPriceJumps(context, cQuotes)
-            val cTs = LocalCacheAndBackupStore.loadLastRefreshTimestamp(context)
+            val cQuotes = LocalCacheAndBackupStore.buildCachedStationQuotes(context, stations, initFuel)
+            val cFc = LocalCacheAndBackupStore.loadForecastResult(context, initFuel)
+            val cJumps = ForecastHistoryStore.computeAllStationPriceJumps(context, cQuotes, initFuel)
+            val cTs = LocalCacheAndBackupStore.loadLastRefreshTimestamp(context, initFuel)
             QuadData(cQuotes, cFc, cJumps, cTs)
         }
         if (cachedQuotes.isNotEmpty()) {
@@ -411,6 +471,7 @@ fun FuelSenseApp(
     // Foreground-only resume check respecting user's refresh interval (ZERO background refresh)
     val latestRefreshMode by rememberUpdatedState(currentRefreshMode)
     val latestStations by rememberUpdatedState(stations)
+    val latestSelectedFuel by rememberUpdatedState(selectedFuel)
     val latestLastRefreshMs by rememberUpdatedState(lastStationsRefreshMs)
     val latestIsLoading by rememberUpdatedState(isLoading)
 
@@ -425,7 +486,7 @@ fun FuelSenseApp(
                 latestLastRefreshMs > 0L &&
                 (System.currentTimeMillis() - latestLastRefreshMs) >= (mode.minutes.toLong() * 60_000L)
             ) {
-                refreshStationsOnly(latestStations, forceRefresh = true)
+                refreshStationsOnly(latestStations, fuel = latestSelectedFuel, forceRefresh = true)
             }
         }
         owner?.lifecycle?.addObserver(observer)
@@ -484,7 +545,7 @@ fun FuelSenseApp(
                                 color = AccentBlue.copy(alpha = 0.85f)
                             )
                             Text(
-                                text = "Απλή Αμόλυβδη 95 · $freshnessLabel",
+                                text = "${selectedFuel.fullLabel} · $freshnessLabel",
                                 fontSize = 11.5.sp,
                                 lineHeight = 14.sp,
                                 color = TextSecondary,
@@ -533,6 +594,13 @@ fun FuelSenseApp(
                             }
                         }
                     }
+                }
+
+                item {
+                    FuelTypeToggleBar(
+                        selectedFuel = selectedFuel,
+                        onSelect = { newFuel -> switchFuelType(newFuel) }
+                    )
                 }
 
                 item {
@@ -661,7 +729,7 @@ fun FuelSenseApp(
                             val updated = stations.filterNot { it.id == quote.station.id }
                             stations = updated
                             StationStore.saveStations(context, updated)
-                            StationStore.clearManualQuote(context, quote.station.id)
+                            StationStore.clearAllManualQuotesForStation(context, quote.station.id)
                             quotes = quotes.filterNot { it.station.id == quote.station.id }
                         }
                     )
@@ -752,6 +820,7 @@ fun FuelSenseApp(
     if (showAddDialog) {
         AddStationDialog(
             existingStations = stations,
+            fuelType = selectedFuel,
             onDismiss = { showAddDialog = false },
             onAdd = { candidate ->
                 if (stations.size >= StationStore.MAX_STATIONS) {
@@ -783,28 +852,30 @@ fun FuelSenseApp(
     editingStation?.let { quote ->
         ManualPriceDialog(
             quote = quote,
+            fuelType = selectedFuel,
             onDismiss = { editingStation = null },
             onSave = { priceEur ->
                 StationStore.saveManualQuote(
-                    context,
-                    quote.station.id,
-                    priceEur,
-                    System.currentTimeMillis()
+                    context = context,
+                    stationId = quote.station.id,
+                    priceEur = priceEur,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    fuelType = selectedFuel
                 )
                 editingStation = null
-                refreshStationsOnly(stations)
+                refreshStationsOnly(stations, fuel = selectedFuel)
             },
             onClear = {
-                StationStore.clearManualQuote(context, quote.station.id)
+                StationStore.clearManualQuote(context, quote.station.id, selectedFuel)
                 editingStation = null
-                refreshStationsOnly(stations)
+                refreshStationsOnly(stations, fuel = selectedFuel)
             }
         )
     }
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.25.0",
+            versionLabel = "v2.26.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -818,6 +889,7 @@ fun FuelSenseApp(
         }
         LiveTrackingDialog(
             tankLiters = effTank,
+            fuelType = selectedFuel,
             onDismiss = { showLiveTrackingDialog = false }
         )
     }
@@ -872,6 +944,55 @@ fun FuelSenseApp(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun FuelTypeToggleBar(
+    selectedFuel: FuelType,
+    onSelect: (FuelType) -> Unit
+) {
+    val theme = LocalFuelSenseTheme.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(13.dp),
+        color = GlassCard,
+        border = BorderStroke(1.dp, GlassBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FuelType.entries.forEach { fuel ->
+                val active = fuel == selectedFuel
+                val accent = if (fuel == FuelType.DIESEL) theme.accentAmber else AccentBlue
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelect(fuel) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) accent.copy(alpha = 0.22f) else Color.Transparent,
+                    border = if (active) BorderStroke(1.dp, accent.copy(alpha = 0.85f)) else null
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (fuel == FuelType.DIESEL) "Πετρέλαιο Κίνησης" else "Βενζίνη 95",
+                            color = if (active) accent else TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1220,8 +1341,8 @@ private fun ForecastGlassCard(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "Brent: $%.2f · RBOB: $%.2f · EUR/USD: %.4f · Μ.Ο.: %.3f€ (Προ φόρων: %.3f€)",
-                            f.latestBrentUsd, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur, f.netPreTaxRetailEur
+                            "Brent: $%.2f · %s: $%.2f · EUR/USD: %.4f · Μ.Ο.: %.3f€ (Προ φόρων: %.3f€)",
+                            f.latestBrentUsd, f.fuelType.benchmarkShortLabel, f.latestRbobUsd, f.latestEurUsd, f.latestRetailAvgEur, f.netPreTaxRetailEur
                         ),
                         color = TextSecondary,
                         fontSize = 10.5.sp,
@@ -1596,6 +1717,7 @@ private fun LoadingGlassCard(message: String) {
 @Composable
 private fun ManualPriceDialog(
     quote: LiveStationQuote,
+    fuelType: FuelType = FuelType.UNLEADED_95,
     onDismiss: () -> Unit,
     onSave: (Double) -> Unit,
     onClear: () -> Unit
@@ -1608,7 +1730,7 @@ private fun ManualPriceDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = LocalFuelSenseTheme.current.dialogBg,
-        title = { Text("Χειροκίνητη Τιμή 95", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Χειροκίνητη Τιμή (${fuelType.shortLabel})", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(quote.station.label, color = TextSecondary, fontSize = 12.sp)
@@ -1685,6 +1807,7 @@ private enum class SearchSortMode { DISTANCE, PRICE }
 @Composable
 private fun AddStationDialog(
     existingStations: List<SavedStation>,
+    fuelType: FuelType = FuelType.UNLEADED_95,
     onDismiss: () -> Unit,
     onAdd: (NearbyStationCandidate) -> Unit
 ) {
@@ -1709,7 +1832,7 @@ private fun AddStationDialog(
             searching = true
             statusMsg = "Αναζήτηση πρατηρίων ($areaLabel)..."
             try {
-                val res = DualPriceRepository.searchNearbyMerged(lat, lon)
+                val res = DualPriceRepository.searchNearbyMerged(lat, lon, fuelType)
                     .filterNot { c ->
                         (c.deixtoId != null && c.deixtoId in existingDeixto) ||
                             (c.fuelmapId != null && c.fuelmapId in existingFm)

@@ -18,6 +18,18 @@ object ForecastHistoryStore {
     private const val KEY_STATION_HISTORY = "station_price_history_json"
 
     private const val MAX_LOG_DAYS = 90
+
+    private fun logKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_FORECAST_LOG else "forecast_log_${fuelType.storageKey}_json"
+
+    private fun modelJsonKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_LOCAL_MODEL_JSON else "local_trained_model_v6_${fuelType.storageKey}_json"
+
+    private fun modelAtKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_LOCAL_MODEL_AT_MS else "local_trained_model_v6_${fuelType.storageKey}_trained_at_ms"
+
+    private fun stationHistKey(fuelType: FuelType): String =
+        if (fuelType == FuelType.UNLEADED_95) KEY_STATION_HISTORY else "station_price_history_${fuelType.storageKey}_json" 
     private const val MAX_STATION_POINTS_PER_STATION = 12
 
     private val BACKTEST_MAE_BY_HORIZON = mapOf(
@@ -38,11 +50,12 @@ object ForecastHistoryStore {
         anchorDate: LocalDate? = null,
         anchorRetailEur: Double? = null,
         lagDays: Int = 0,
-        signalName: String? = null
+        signalName: String? = null,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ) {
         if (baseRetailEur !in 0.80..3.50) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val map = loadLogMap(prefs)
+        val map = loadLogMap(prefs, fuelType)
         val key = refDate.toString()
         val obj = JSONObject().apply {
             put("schema", 2)
@@ -67,17 +80,18 @@ object ForecastHistoryStore {
         }
         val out = JSONObject()
         keepKeys.forEach { k -> out.put(k, map[k]) }
-        prefs.edit().putString(KEY_FORECAST_LOG, out.toString()).apply()
+        prefs.edit().putString(logKey(fuelType), out.toString()).apply()
     }
 
     fun evaluateDetailedReport(
         context: Context,
         retailRaw: TreeMap<LocalDate, Double>,
         windowDays: Int = 21,
-        maxEntries: Int = Int.MAX_VALUE
+        maxEntries: Int = Int.MAX_VALUE,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): LiveTrackingReport {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val map = loadLogMap(prefs)
+        val map = loadLogMap(prefs, fuelType)
         val today = LocalDate.now(GeoMatchUtils.ATHENS_ZONE)
         val lastPublishedDate = if (retailRaw.isNotEmpty()) retailRaw.lastKey() else null
         val safeWindow = windowDays.coerceIn(7, MAX_LOG_DAYS)
@@ -224,13 +238,14 @@ object ForecastHistoryStore {
     fun computeLiveCalibration(
         context: Context,
         retailRaw: TreeMap<LocalDate, Double>,
-        windowDays: Int = 30
+        windowDays: Int = 30,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): LiveCalibrationFeedback {
         if (retailRaw.isEmpty()) {
             return LiveCalibrationFeedback(emptyMap(), 0, 0.0, biasApplied = false, liveMaeApplied = false)
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val map = loadLogMap(prefs)
+        val map = loadLogMap(prefs, fuelType)
         if (map.isEmpty()) {
             return LiveCalibrationFeedback(emptyMap(), 0, 0.0, biasApplied = false, liveMaeApplied = false)
         }
@@ -322,10 +337,11 @@ object ForecastHistoryStore {
 
     fun evaluateAndScore(
         context: Context,
-        retailRaw: TreeMap<LocalDate, Double>
+        retailRaw: TreeMap<LocalDate, Double>,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): LiveScorecard? {
         if (retailRaw.isEmpty()) return null
-        val report = evaluateDetailedReport(context, retailRaw)
+        val report = evaluateDetailedReport(context, retailRaw, fuelType = fuelType)
         if (report.decisionEvaluatedCount == 0 && report.trackedDays == 0) return null
         if (report.decisionEvaluatedCount == 0) {
             return LiveScorecard(
@@ -352,13 +368,14 @@ object ForecastHistoryStore {
     fun buildShareableReportText(
         report: LiveTrackingReport,
         tankLiters: Double,
-        isBacktest: Boolean = false
+        isBacktest: Boolean = false,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): String {
         val sb = StringBuilder()
         if (isBacktest) {
-            sb.appendLine("FuelSense GR · BACKTEST ${report.targetDays} ΗΜΕΡΩΝ (Αναδρομικός έλεγχος out-of-sample · ${report.trackedDays} μέρες)")
+            sb.appendLine("FuelSense GR (${fuelType.fullLabel}) · BACKTEST ${report.targetDays} ΗΜΕΡΩΝ (out-of-sample · ${report.trackedDays} μέρες)")
         } else {
-            sb.appendLine("FuelSense GR · LIVE ΕΛΕΓΧΟΣ (Πραγματικές καταγραφές · ${report.trackedDays}/${report.targetDays} ημέρες)")
+            sb.appendLine("FuelSense GR (${fuelType.fullLabel}) · LIVE ΕΛΕΓΧΟΣ (Πραγματικές καταγραφές · ${report.trackedDays}/${report.targetDays} ημέρες)")
         }
         if (report.firstRecordDateIso != null && report.lastRecordDateIso != null) {
             sb.appendLine("Περίοδος: ${report.firstRecordDateIso} έως ${report.lastRecordDateIso}")
@@ -427,8 +444,11 @@ object ForecastHistoryStore {
         return sb.toString().trimEnd()
     }
 
-    private fun loadLogMap(prefs: android.content.SharedPreferences): MutableMap<String, JSONObject> {
-        val raw = prefs.getString(KEY_FORECAST_LOG, null) ?: return linkedMapOf()
+    private fun loadLogMap(
+        prefs: android.content.SharedPreferences,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ): MutableMap<String, JSONObject> {
+        val raw = prefs.getString(logKey(fuelType), null) ?: return linkedMapOf()
         return try {
             val root = JSONObject(raw)
             val map = linkedMapOf<String, JSONObject>()
@@ -443,31 +463,39 @@ object ForecastHistoryStore {
         }
     }
 
-    fun isLocalModelCacheFresh(context: Context, ttlMs: Long = 7L * 24L * 60L * 60L * 1000L): Boolean {
+    fun isLocalModelCacheFresh(
+        context: Context,
+        fuelType: FuelType = FuelType.UNLEADED_95,
+        ttlMs: Long = 7L * 24L * 60L * 60L * 1000L
+    ): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val ts = prefs.getLong(KEY_LOCAL_MODEL_AT_MS, 0L)
+        val ts = prefs.getLong(modelAtKey(fuelType), 0L)
         if (ts <= 0L) return false
         return (System.currentTimeMillis() - ts) < ttlMs
     }
 
-    fun loadLocalModelJson(context: Context): String? {
+    fun loadLocalModelJson(context: Context, fuelType: FuelType = FuelType.UNLEADED_95): String? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_LOCAL_MODEL_JSON, null)?.takeIf { it.isNotBlank() }
+        return prefs.getString(modelJsonKey(fuelType), null)?.takeIf { it.isNotBlank() }
     }
 
-    fun saveLocalModelJson(context: Context, jsonStr: String) {
+    fun saveLocalModelJson(context: Context, jsonStr: String, fuelType: FuelType = FuelType.UNLEADED_95) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(KEY_LOCAL_MODEL_JSON, jsonStr)
-            .putLong(KEY_LOCAL_MODEL_AT_MS, System.currentTimeMillis())
+            .putString(modelJsonKey(fuelType), jsonStr)
+            .putLong(modelAtKey(fuelType), System.currentTimeMillis())
             .apply()
     }
 
-    fun recordStationQuotes(context: Context, quotes: List<LiveStationQuote>) {
+    fun recordStationQuotes(
+        context: Context,
+        quotes: List<LiveStationQuote>,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
         if (quotes.isEmpty()) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val root = try {
-            JSONObject(prefs.getString(KEY_STATION_HISTORY, "{}") ?: "{}")
+            JSONObject(prefs.getString(stationHistKey(fuelType), "{}") ?: "{}")
         } catch (_: Exception) {
             JSONObject()
         }
@@ -502,7 +530,7 @@ object ForecastHistoryStore {
         }
 
         if (changed) {
-            prefs.edit().putString(KEY_STATION_HISTORY, root.toString()).apply()
+            prefs.edit().putString(stationHistKey(fuelType), root.toString()).apply()
         }
     }
 
@@ -513,12 +541,13 @@ object ForecastHistoryStore {
     fun getRecentStationPriceJump(
         context: Context,
         stationId: String,
-        currentPriceEur: Double?
+        currentPriceEur: Double?,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): Double? {
         if (currentPriceEur == null) return null
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val root = try {
-            JSONObject(prefs.getString(KEY_STATION_HISTORY, "{}") ?: "{}")
+            JSONObject(prefs.getString(stationHistKey(fuelType), "{}") ?: "{}")
         } catch (_: Exception) {
             return null
         }
@@ -543,12 +572,13 @@ object ForecastHistoryStore {
      */
     fun computeAllStationPriceJumps(
         context: Context,
-        quotes: List<LiveStationQuote>
+        quotes: List<LiveStationQuote>,
+        fuelType: FuelType = FuelType.UNLEADED_95
     ): Map<String, Double> {
         if (quotes.isEmpty()) return emptyMap()
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val root = try {
-            JSONObject(prefs.getString(KEY_STATION_HISTORY, "{}") ?: "{}")
+            JSONObject(prefs.getString(stationHistKey(fuelType), "{}") ?: "{}")
         } catch (_: Exception) {
             return emptyMap()
         }
@@ -572,22 +602,27 @@ object ForecastHistoryStore {
         return out
     }
 
-    fun exportRawJson(context: Context): Pair<String?, String?> {
+    fun exportRawJson(context: Context, fuelType: FuelType = FuelType.UNLEADED_95): Pair<String?, String?> {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_FORECAST_LOG, null) to prefs.getString(KEY_STATION_HISTORY, null)
+        return prefs.getString(logKey(fuelType), null) to prefs.getString(stationHistKey(fuelType), null)
     }
 
-    fun importRawJson(context: Context, forecastLogJson: String?, stationHistoryJson: String?) {
+    fun importRawJson(
+        context: Context,
+        forecastLogJson: String?,
+        stationHistoryJson: String?,
+        fuelType: FuelType = FuelType.UNLEADED_95
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val ed = prefs.edit()
         if (!forecastLogJson.isNullOrBlank()) {
             runCatching { JSONObject(forecastLogJson) }.onSuccess {
-                ed.putString(KEY_FORECAST_LOG, forecastLogJson)
+                ed.putString(logKey(fuelType), forecastLogJson)
             }
         }
         if (!stationHistoryJson.isNullOrBlank()) {
             runCatching { JSONObject(stationHistoryJson) }.onSuccess {
-                ed.putString(KEY_STATION_HISTORY, stationHistoryJson)
+                ed.putString(stationHistKey(fuelType), stationHistoryJson)
             }
         }
         ed.apply()

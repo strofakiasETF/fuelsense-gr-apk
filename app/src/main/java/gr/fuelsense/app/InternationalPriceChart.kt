@@ -74,6 +74,8 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
     var selectedIdx by remember(points, mode) { mutableStateOf<Int?>(null) }
 
     val isRbob = mode == IntlChartMode.RBOB_EUR_L
+    val isDiesel = f.fuelType == FuelType.DIESEL
+    val benchCode = f.fuelType.benchmarkShortLabel
     val lineColor = if (isRbob) IntlLineCyan else IntlAmber
 
     fun valueOf(pt: InternationalPricePoint): Double {
@@ -118,7 +120,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        text = if (isRbob) "ΔΙΕΘΝΗΣ ΒΕΝΖΙΝΗ (€/L)" else "ΒΑΡΕΛΙ BRENT ($/bbl)",
+                        text = if (isRbob) { if (isDiesel) "ΔΙΕΘΝΕΣ DIESEL (€/L)" else "ΔΙΕΘΝΗΣ ΒΕΝΖΙΝΗ (€/L)" } else "ΒΑΡΕΛΙ BRENT ($/bbl)",
                         color = IntlTextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -147,7 +149,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IntlToggleChip(
-                        label = "RBOB €",
+                        label = "$benchCode €",
                         selected = isRbob,
                         activeColor = IntlLineCyan,
                         onClick = { mode = IntlChartMode.RBOB_EUR_L }
@@ -202,14 +204,14 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                                 text = if (isRbob) {
                                     String.format(
                                         Locale.US,
-                                        "RBOB: %.3f €/L · Brent: $%.2f",
+                                        "$benchCode: %.3f €/L · Brent: $%.2f",
                                         activePoint.rbobEurPerL,
                                         activeBrentUsd
                                     )
                                 } else {
                                     String.format(
                                         Locale.US,
-                                        "Brent: $%.2f/bbl · RBOB: %.3f €/L",
+                                        "Brent: $%.2f/bbl · $benchCode: %.3f €/L",
                                         activeBrentUsd,
                                         activePoint.rbobEurPerL
                                     )
@@ -259,7 +261,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     ) {
                         if (isRbob) {
                             IntlMiniStat(
-                                label = "ΤΕΛ. RBOB (${lastPt.shortLabel})",
+                                label = "ΤΕΛ. $benchCode (${lastPt.shortLabel})",
                                 value = String.format(Locale.US, "%.3f €/L", lastPt.rbobEurPerL),
                                 color = IntlLineCyan
                             )
@@ -281,7 +283,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                                 color = IntlAmber
                             )
                             IntlMiniStat(
-                                label = "RBOB €/L",
+                                label = "$benchCode €/L",
                                 value = String.format(Locale.US, "%.3f €/L", lastPt.rbobEurPerL),
                                 color = IntlLineCyan
                             )
@@ -500,7 +502,7 @@ fun InternationalPriceChartCard(f: MarketForecastResult) {
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = if (isRbob) "RBOB €/L (προ φόρων)" else "Brent $/βαρέλι (αργό)",
+                        text = if (isRbob) "$benchCode €/L (προ φόρων)" else "Brent $/βαρέλι (αργό)",
                         color = IntlTextSecondary,
                         fontSize = 10.sp
                     )
