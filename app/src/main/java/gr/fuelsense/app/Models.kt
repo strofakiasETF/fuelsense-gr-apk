@@ -145,6 +145,21 @@ data class LiveTrackingReport(
     val recentEntries: List<LiveEvalEntry>
 )
 
+data class HorizonCalibration(
+    val horizonDays: Int,
+    val sampleCount: Int,
+    val biasCorrectionEurL: Double,
+    val realizedMaeEurL: Double
+)
+
+data class LiveCalibrationFeedback(
+    val byHorizon: Map<Int, HorizonCalibration>,
+    val decisionSampleCount: Int,
+    val decisionRealizedMaeEurL: Double,
+    val biasApplied: Boolean,
+    val liveMaeApplied: Boolean
+)
+
 data class HorizonForecast(
     val horizonDays: Int,
     val label: String,

@@ -804,7 +804,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.24.0",
+            versionLabel = "v2.25.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -1443,20 +1443,6 @@ private fun StationGlassCard(
                                     Text(
                                         text = "Χειροκίνητη",
                                         color = AccentAmber,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            } else if (quote.winningSource == PriceSource.CACHE) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(TextSecondary.copy(alpha = 0.16f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = "Αποθηκευμένη",
-                                        color = TextSecondary,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )

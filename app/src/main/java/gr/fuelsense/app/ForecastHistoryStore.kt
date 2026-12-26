@@ -216,6 +216,110 @@ object ForecastHistoryStore {
         )
     }
 
+    /**
+     * Computes safe, dampened live feedback from recent graded forecasts:
+     * 1) Bias Correction: subtracts a shrunk & capped fraction of systematic signed error when n >= 5.
+     * 2) Realized Live MAE: provides recent real-world MAE per horizon & for decision horizons (+2/+3d).
+     */
+    fun computeLiveCalibration(
+        context: Context,
+        retailRaw: TreeMap<LocalDate, Double>,
+        windowDays: Int = 30
+    ): LiveCalibrationFeedback {
+        if (retailRaw.isEmpty()) {
+            return LiveCalibrationFeedback(emptyMap(), 0, 0.0, biasApplied = false, liveMaeApplied = false)
+        }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val map = loadLogMap(prefs)
+        if (map.isEmpty()) {
+            return LiveCalibrationFeedback(emptyMap(), 0, 0.0, biasApplied = false, liveMaeApplied = false)
+        }
+
+        val today = LocalDate.now(GeoMatchUtils.ATHENS_ZONE)
+        val lastPublishedDate = retailRaw.lastKey()
+        val cutoffDate = today.minusDays(windowDays.coerceIn(14, MAX_LOG_DAYS).toLong())
+        val horizonsList = listOf(1, 2, 3, 5)
+
+        val signedSum = mutableMapOf<Int, Double>().apply { horizonsList.forEach { put(it, 0.0) } }
+        val absSum = mutableMapOf<Int, Double>().apply { horizonsList.forEach { put(it, 0.0) } }
+        val counts = mutableMapOf<Int, Int>().apply { horizonsList.forEach { put(it, 0) } }
+
+        for ((dateStr, obj) in map) {
+            val refDate = try {
+                LocalDate.parse(dateStr)
+            } catch (_: Exception) {
+                continue
+            }
+            if (refDate.isBefore(cutoffDate)) continue
+            val baseRet = obj.optDouble("baseRetail", Double.NaN)
+            if (baseRet.isNaN() || baseRet <= 0.0) continue
+            val schema = obj.optInt("schema", 1)
+
+            for (h in horizonsList) {
+                val pKey = "p$h"
+                if (!obj.has(pKey)) continue
+                val pred = obj.optDouble(pKey, Double.NaN)
+                if (pred.isNaN()) continue
+
+                val targetDate = refDate.plusDays(h.toLong())
+                if (lastPublishedDate.isBefore(targetDate)) continue
+
+                val actualBase = if (schema >= 2) {
+                    retailRaw[refDate] ?: retailRaw[refDate.minusDays(1)] ?: baseRet
+                } else {
+                    baseRet
+                }
+                val actualTarget = retailRaw[targetDate] ?: retailRaw[targetDate.plusDays(1)]
+                if (actualTarget == null) continue
+
+                val actualDelta = actualTarget - actualBase
+                val signedErr = actualDelta - pred
+                signedSum[h] = (signedSum[h] ?: 0.0) + signedErr
+                absSum[h] = (absSum[h] ?: 0.0) + abs(signedErr)
+                counts[h] = (counts[h] ?: 0) + 1
+            }
+        }
+
+        val byHorizon = linkedMapOf<Int, HorizonCalibration>()
+        var anyBiasApplied = false
+        var anyMaeApplied = false
+
+        for (h in horizonsList) {
+            val n = counts[h] ?: 0
+            if (n <= 0) continue
+            val meanSigned = (signedSum[h] ?: 0.0) / n.toDouble()
+            val meanAbs = (absSum[h] ?: 0.0) / n.toDouble()
+            val biasAdj = if (n >= 5) {
+                val shrink = 0.35 * (n.toDouble() / (n.toDouble() + 6.0))
+                (meanSigned * shrink).coerceIn(-0.008, 0.008)
+            } else {
+                0.0
+            }
+            if (n >= 5 && abs(biasAdj) >= 0.0005) anyBiasApplied = true
+            if (n >= 5) anyMaeApplied = true
+            byHorizon[h] = HorizonCalibration(
+                horizonDays = h,
+                sampleCount = n,
+                biasCorrectionEurL = biasAdj,
+                realizedMaeEurL = meanAbs
+            )
+        }
+
+        val n2 = counts[2] ?: 0
+        val n3 = counts[3] ?: 0
+        val decCount = n2 + n3
+        val decMae = if (decCount > 0) ((absSum[2] ?: 0.0) + (absSum[3] ?: 0.0)) / decCount.toDouble() else 0.0
+        if (decCount >= 8) anyMaeApplied = true
+
+        return LiveCalibrationFeedback(
+            byHorizon = byHorizon,
+            decisionSampleCount = decCount,
+            decisionRealizedMaeEurL = decMae,
+            biasApplied = anyBiasApplied,
+            liveMaeApplied = anyMaeApplied
+        )
+    }
+
     fun evaluateAndScore(
         context: Context,
         retailRaw: TreeMap<LocalDate, Double>

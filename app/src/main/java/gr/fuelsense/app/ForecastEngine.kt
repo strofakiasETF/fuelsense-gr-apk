@@ -916,6 +916,35 @@ object ForecastEngine {
                 } else 0.0
                 val todayEstPrice = (curRetailGross + todayBridgeDelta).coerceIn(0.80, 3.50)
 
+                // Compute live error-learning feedback (dampened Bias Correction + Live MAE blending)
+                val liveCalib = ForecastHistoryStore.computeLiveCalibration(context, retailRaw, windowDays = 30)
+                if (liveCalib.biasApplied || liveCalib.liveMaeApplied) {
+                    diagnostics.add("Live προσαρμογή σφάλματος ενεργή")
+                }
+
+                fun biasAdjForCalendarDay(calDay: Int): Double {
+                    liveCalib.byHorizon[calDay]?.let { return it.biasCorrectionEurL }
+                    if (calDay == 4) {
+                        val b3 = liveCalib.byHorizon[3]?.biasCorrectionEurL ?: 0.0
+                        val b5 = liveCalib.byHorizon[5]?.biasCorrectionEurL ?: b3
+                        return 0.5 * (b3 + b5)
+                    }
+                    return 0.0
+                }
+
+                fun effectiveMaeForCalendarDay(calDay: Int, backtestMae: Double): Double {
+                    val hCal = liveCalib.byHorizon[calDay]
+                    if (hCal != null && hCal.sampleCount >= 5) {
+                        val w = (hCal.sampleCount.toDouble() / (hCal.sampleCount.toDouble() + 10.0)).coerceIn(0.0, 0.55)
+                        return (1.0 - w) * backtestMae + w * hCal.realizedMaeEurL
+                    }
+                    if (calDay in listOf(2, 3) && liveCalib.decisionSampleCount >= 8) {
+                        val w = (liveCalib.decisionSampleCount.toDouble() / (liveCalib.decisionSampleCount.toDouble() + 12.0)).coerceIn(0.0, 0.45)
+                        return (1.0 - w) * backtestMae + w * liveCalib.decisionRealizedMaeEurL
+                    }
+                    return backtestMae
+                }
+
                 // Align forecast cards (+1, +2, +3, +5) to REAL calendar days from today
                 val effLiters = effectiveLitersFor(fillSelection, todayEstPrice)
                 val forecasts = listOf(1, 2, 3, 5).map { calDay ->
@@ -923,8 +952,10 @@ object ForecastEngine {
                     val (rawFutureFromAnchor, rawMae) = lookupDeltaAndMae(stepFromAnchor)
                     val maxBound = 0.035 * sqrt(stepFromAnchor.toDouble())
                     val clampedFutureFromAnchor = rawFutureFromAnchor.coerceIn(-maxBound, maxBound)
-                    val predFromToday = clampedFutureFromAnchor - todayBridgeDelta
-                    val dynThreshold = max(0.004, rawMae * 1.15)
+                    val rawPredFromToday = clampedFutureFromAnchor - todayBridgeDelta
+                    val predFromToday = (rawPredFromToday + biasAdjForCalendarDay(calDay)).coerceIn(-maxBound, maxBound)
+                    val effMae = effectiveMaeForCalendarDay(calDay, rawMae)
+                    val dynThreshold = max(0.004, effMae * 1.15)
                     val pct = (predFromToday / todayEstPrice) * 100.0
                     val eurTank = predFromToday * effLiters
                     val deltaLitersBudget = if (fillSelection.mode == FillInputMode.EUROS) {
@@ -951,7 +982,7 @@ object ForecastEngine {
                         deltaLitersForBudget = deltaLitersBudget,
                         dirAccPct = bundle.horizons[bestAccHorizon]?.dirAccPct ?: 70.0,
                         signal = sig,
-                        maeEurL = rawMae,
+                        maeEurL = effMae,
                         thresholdEurL = dynThreshold
                     )
                 }
@@ -1001,7 +1032,8 @@ object ForecastEngine {
                     val stepFromAnchor = day + lagDays
                     val (rawDelta, rawMae) = lookupDeltaAndMae(stepFromAnchor)
                     val maxB = 0.035 * sqrt(stepFromAnchor.toDouble())
-                    val interpDelta = rawDelta.coerceIn(-maxB, maxB)
+                    val interpDelta = (rawDelta.coerceIn(-maxB, maxB) + biasAdjForCalendarDay(day)).coerceIn(-maxB, maxB)
+                    val effMaeDay = effectiveMaeForCalendarDay(day, rawMae)
                     val fDate = todayCalendarDate.plusDays(day.toLong())
                     chartPoints.add(
                         PriceChartPoint(
@@ -1011,7 +1043,7 @@ object ForecastEngine {
                             priceEur = (curRetailGross + interpDelta).coerceIn(0.80, 3.50),
                             isForecast = true,
                             isDirectModel = allHorizonPreds.containsKey(stepFromAnchor),
-                            bandHalfWidthEur = max(0.0015, rawMae * 0.85)
+                            bandHalfWidthEur = max(0.0015, effMaeDay * 0.85)
                         )
                     )
                 }

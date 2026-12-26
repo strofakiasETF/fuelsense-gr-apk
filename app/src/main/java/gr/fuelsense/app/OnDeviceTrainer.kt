@@ -611,7 +611,12 @@ object OnDeviceTrainer {
             DoubleArray(p) { j -> ((row[j] - mean[j]) / scale[j]).coerceIn(-3.5, 3.5) }
         }
 
-        val w = DoubleArray(nRows) { 1.0 }
+        // Exponential recency prior (half-life = 180d, floor = 0.25) so recent months carry more weight
+        val decayRate = ln(2.0) / 180.0
+        val priorW = DoubleArray(nRows) { i ->
+            max(0.25, exp(-decayRate * (nRows - 1 - i).toDouble()))
+        }
+        val w = priorW.copyOf()
         var beta = DoubleArray(dim)
         val resid = DoubleArray(nRows)
         val absDev = DoubleArray(nRows)
@@ -666,7 +671,8 @@ object OnDeviceTrainer {
             val delta = max(1.345 * mad, 1e-4)
             for (i in 0 until nRows) {
                 val ar = abs(resid[i])
-                w[i] = if (ar <= delta) 1.0 else delta / ar
+                val huberW = if (ar <= delta) 1.0 else delta / ar
+                w[i] = priorW[i] * huberW
             }
         }
 
