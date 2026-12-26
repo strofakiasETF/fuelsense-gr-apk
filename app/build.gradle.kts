@@ -11,8 +11,8 @@ android {
         applicationId = "gr.fuelsense.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 34
-        versionName = "2.22.0"
+        versionCode = 41
+        versionName = "2.29.0"
         resourceConfigurations += listOf("el", "en")
     }
 

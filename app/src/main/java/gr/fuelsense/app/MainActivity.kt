@@ -875,7 +875,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.26.0",
+            versionLabel = "v2.29.0",
             onDismiss = { showInfoDialog = false }
         )
     }
