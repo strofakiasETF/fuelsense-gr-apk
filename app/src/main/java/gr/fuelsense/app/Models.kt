@@ -245,7 +245,8 @@ data class MarketForecastResult(
     val chartPoints: List<PriceChartPoint> = emptyList(),
     val hasDirect10dModel: Boolean = false,
     val internationalPoints30d: List<InternationalPricePoint> = emptyList(),
-    val fuelType: FuelType = FuelType.UNLEADED_95
+    val fuelType: FuelType = FuelType.UNLEADED_95,
+    val todayEstPriceEur: Double = 0.0
 )
 
 data class PriceChartPoint(

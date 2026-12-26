@@ -256,6 +256,7 @@ object ForecastHistoryStore {
         val horizonsList = listOf(1, 2, 3, 5)
 
         val signedSum = mutableMapOf<Int, Double>().apply { horizonsList.forEach { put(it, 0.0) } }
+        val signedCounts = mutableMapOf<Int, Int>().apply { horizonsList.forEach { put(it, 0) } }
         val absSum = mutableMapOf<Int, Double>().apply { horizonsList.forEach { put(it, 0.0) } }
         val counts = mutableMapOf<Int, Int>().apply { horizonsList.forEach { put(it, 0) } }
 
@@ -279,19 +280,28 @@ object ForecastHistoryStore {
                 val targetDate = refDate.plusDays(h.toLong())
                 if (lastPublishedDate.isBefore(targetDate)) continue
 
+                val exactPublishedBase = retailRaw[refDate]
+                val exactPublishedTarget = retailRaw[targetDate]
                 val actualBase = if (schema >= 2) {
-                    retailRaw[refDate] ?: retailRaw[refDate.minusDays(1)] ?: baseRet
+                    exactPublishedBase ?: retailRaw[refDate.minusDays(1)] ?: baseRet
                 } else {
                     baseRet
                 }
-                val actualTarget = retailRaw[targetDate] ?: retailRaw[targetDate.plusDays(1)]
+                val actualTarget = exactPublishedTarget ?: retailRaw[targetDate.plusDays(1)]
                 if (actualTarget == null) continue
 
                 val actualDelta = actualTarget - actualBase
                 val signedErr = actualDelta - pred
-                signedSum[h] = (signedSum[h] ?: 0.0) + signedErr
                 absSum[h] = (absSum[h] ?: 0.0) + abs(signedErr)
                 counts[h] = (counts[h] ?: 0) + 1
+
+                // Strict bias guard: only accumulate signed bias when BOTH refDate and targetDate
+                // have exact published national averages (prevents holiday/weekend estimate drift).
+                if (exactPublishedBase != null && exactPublishedTarget != null) {
+                    val cleanErr = (exactPublishedTarget - exactPublishedBase) - pred
+                    signedSum[h] = (signedSum[h] ?: 0.0) + cleanErr
+                    signedCounts[h] = (signedCounts[h] ?: 0) + 1
+                }
             }
         }
 
@@ -302,15 +312,16 @@ object ForecastHistoryStore {
         for (h in horizonsList) {
             val n = counts[h] ?: 0
             if (n <= 0) continue
-            val meanSigned = (signedSum[h] ?: 0.0) / n.toDouble()
+            val nBias = signedCounts[h] ?: 0
+            val meanSigned = if (nBias > 0) (signedSum[h] ?: 0.0) / nBias.toDouble() else 0.0
             val meanAbs = (absSum[h] ?: 0.0) / n.toDouble()
-            val biasAdj = if (n >= 5) {
-                val shrink = 0.35 * (n.toDouble() / (n.toDouble() + 6.0))
+            val biasAdj = if (nBias >= 5) {
+                val shrink = 0.35 * (nBias.toDouble() / (nBias.toDouble() + 6.0))
                 (meanSigned * shrink).coerceIn(-0.008, 0.008)
             } else {
                 0.0
             }
-            if (n >= 5 && abs(biasAdj) >= 0.0005) anyBiasApplied = true
+            if (nBias >= 5 && abs(biasAdj) >= 0.0005) anyBiasApplied = true
             if (n >= 5) anyMaeApplied = true
             byHorizon[h] = HorizonCalibration(
                 horizonDays = h,

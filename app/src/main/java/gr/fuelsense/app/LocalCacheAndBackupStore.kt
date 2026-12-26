@@ -130,6 +130,7 @@ object LocalCacheAndBackupStore {
                 put("fuelType", fuelType.storageKey)
                 put("refDate", res.refDate)
                 put("latestRetailAvgEur", res.latestRetailAvgEur)
+                put("todayEstPriceEur", res.todayEstPriceEur)
                 put("latestBrentUsd", res.latestBrentUsd)
                 put("latestRbobUsd", res.latestRbobUsd)
                 put("latestEurUsd", res.latestEurUsd)
@@ -335,7 +336,8 @@ object LocalCacheAndBackupStore {
                 chartPoints = chartPts,
                 hasDirect10dModel = root.optBoolean("hasDirect10dModel", false),
                 internationalPoints30d = intlPts,
-                fuelType = FuelType.fromKey(root.optString("fuelType", fuelType.storageKey))
+                fuelType = FuelType.fromKey(root.optString("fuelType", fuelType.storageKey)),
+                todayEstPriceEur = root.optDouble("todayEstPriceEur", 0.0)
             )
             result to savedAtMs
         }.getOrNull()
