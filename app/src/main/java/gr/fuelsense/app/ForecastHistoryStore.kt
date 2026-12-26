@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.TreeMap
 import kotlin.math.abs
 import kotlin.math.sign
@@ -18,6 +20,13 @@ object ForecastHistoryStore {
     private const val MAX_LOG_DAYS = 90
     private const val MAX_STATION_POINTS_PER_STATION = 12
 
+    private val BACKTEST_MAE_BY_HORIZON = mapOf(
+        1 to 0.0021,
+        2 to 0.0040,
+        3 to 0.0062,
+        5 to 0.0116
+    )
+
     fun recordForecast(
         context: Context,
         refDate: LocalDate,
@@ -25,14 +34,23 @@ object ForecastHistoryStore {
         pred1d: Double?,
         pred2d: Double?,
         pred3d: Double?,
-        pred5d: Double?
+        pred5d: Double?,
+        anchorDate: LocalDate? = null,
+        anchorRetailEur: Double? = null,
+        lagDays: Int = 0,
+        signalName: String? = null
     ) {
         if (baseRetailEur !in 0.80..3.50) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val map = loadLogMap(prefs)
         val key = refDate.toString()
         val obj = JSONObject().apply {
+            put("schema", 2)
             put("baseRetail", baseRetailEur)
+            anchorDate?.let { put("anchorDate", it.toString()) }
+            anchorRetailEur?.let { put("anchorRetail", it) }
+            put("lagDays", lagDays)
+            signalName?.let { put("signal", it) }
             pred1d?.let { put("p1", it) }
             pred2d?.let { put("p2", it) }
             pred3d?.let { put("p3", it) }
@@ -52,20 +70,31 @@ object ForecastHistoryStore {
         prefs.edit().putString(KEY_FORECAST_LOG, out.toString()).apply()
     }
 
-    fun evaluateAndScore(
+    fun evaluateDetailedReport(
         context: Context,
-        retailRaw: TreeMap<LocalDate, Double>
-    ): LiveScorecard? {
-        if (retailRaw.isEmpty()) return null
+        retailRaw: TreeMap<LocalDate, Double>,
+        windowDays: Int = 21,
+        maxEntries: Int = Int.MAX_VALUE
+    ): LiveTrackingReport {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val map = loadLogMap(prefs)
-        if (map.isEmpty()) return null
+        val today = LocalDate.now(GeoMatchUtils.ATHENS_ZONE)
+        val lastPublishedDate = if (retailRaw.isNotEmpty()) retailRaw.lastKey() else null
+        val safeWindow = windowDays.coerceIn(7, MAX_LOG_DAYS)
+        val cutoffDate = today.minusDays(safeWindow.toLong())
 
-        val cutoffDate = retailRaw.lastKey().minusDays(60)
-        var evaluated = 0
-        var dirEvaluated = 0
-        var dirHits = 0
-        var absErrSum = 0.0
+        val validDates = mutableListOf<LocalDate>()
+        var pendingCount = 0
+
+        data class HorizonAccum(
+            var evalCount: Int = 0,
+            var dirEval: Int = 0,
+            var dirHits: Int = 0,
+            var absErrSum: Double = 0.0
+        )
+        val horizonsList = listOf(1, 2, 3, 5)
+        val accMap = horizonsList.associateWith { HorizonAccum() }
+        val entriesList = mutableListOf<LiveEvalEntry>()
 
         for ((dateStr, obj) in map) {
             val refDate = try {
@@ -77,38 +106,222 @@ object ForecastHistoryStore {
             val baseRet = obj.optDouble("baseRetail", Double.NaN)
             if (baseRet.isNaN() || baseRet <= 0.0) continue
 
-            // Evaluate +2d and +3d predictions (the decision horizons)
-            for (h in listOf(2, 3)) {
+            validDates.add(refDate)
+            val schema = obj.optInt("schema", 1)
+
+            for (h in horizonsList) {
                 val pKey = "p$h"
                 if (!obj.has(pKey)) continue
                 val pred = obj.optDouble(pKey, Double.NaN)
                 if (pred.isNaN()) continue
-                val targetDate = refDate.plusDays(h.toLong())
-                val actualPrice = retailRaw[targetDate]
-                    ?: retailRaw[targetDate.plusDays(1)]
-                    ?: continue
-                val actualDelta = actualPrice - baseRet
-                absErrSum += abs(actualDelta - pred)
-                evaluated++
 
-                if (abs(actualDelta) >= 0.002 || abs(pred) >= 0.002) {
-                    dirEvaluated++
-                    if (sign(actualDelta) == sign(pred)) {
-                        dirHits++
-                    }
+                val targetDate = refDate.plusDays(h.toLong())
+                if (lastPublishedDate == null || lastPublishedDate.isBefore(targetDate)) {
+                    pendingCount++
+                    continue
                 }
+
+                // For schema v2 (calendar-aligned to today), use published actual base price on refDate
+                // once available (zero data leakage), falling back to day before or stored estimate.
+                val actualBase = if (schema >= 2) {
+                    retailRaw[refDate] ?: retailRaw[refDate.minusDays(1)] ?: baseRet
+                } else {
+                    baseRet
+                }
+                val actualTarget = retailRaw[targetDate]
+                    ?: retailRaw[targetDate.plusDays(1)]
+                    ?: run {
+                        pendingCount++
+                        continue
+                    }
+
+                val actualDelta = actualTarget - actualBase
+                val absErr = abs(actualDelta - pred)
+                val acc = accMap[h] ?: continue
+                acc.evalCount++
+                acc.absErrSum += absErr
+
+                val dirHit: Boolean? = if (abs(actualDelta) >= 0.002 || abs(pred) >= 0.002) {
+                    acc.dirEval++
+                    val hit = sign(actualDelta) == sign(pred)
+                    if (hit) acc.dirHits++
+                    hit
+                } else {
+                    null
+                }
+
+                entriesList.add(
+                    LiveEvalEntry(
+                        refDateIso = refDate.toString(),
+                        targetDateIso = targetDate.toString(),
+                        horizonDays = h,
+                        predictedDeltaEurL = pred,
+                        actualDeltaEurL = actualDelta,
+                        absErrorEurL = absErr,
+                        directionHit = dirHit
+                    )
+                )
             }
         }
 
-        if (evaluated == 0) return null
-        val hitRate = if (dirEvaluated > 0) (dirHits.toDouble() / dirEvaluated.toDouble()) * 100.0 else 0.0
-        val mae = absErrSum / evaluated.toDouble()
-        return LiveScorecard(
-            evaluatedCount = evaluated,
-            directionHits = dirHits,
-            hitRatePct = hitRate,
-            realizedMaeEurL = mae
+        val sortedDates = validDates.distinct().sorted()
+        val trackedDays = sortedDates.size
+
+        val horizonMetrics = horizonsList.map { h ->
+            val acc = accMap[h]!!
+            val hitRate = if (acc.dirEval > 0) (acc.dirHits.toDouble() / acc.dirEval.toDouble()) * 100.0 else 0.0
+            val mae = if (acc.evalCount > 0) acc.absErrSum / acc.evalCount.toDouble() else 0.0
+            HorizonLiveMetric(
+                horizonDays = h,
+                evaluatedCount = acc.evalCount,
+                directionEvaluated = acc.dirEval,
+                directionHits = acc.dirHits,
+                hitRatePct = hitRate,
+                realizedMaeEurL = mae,
+                backtestMaeEurL = BACKTEST_MAE_BY_HORIZON[h] ?: 0.006
+            )
+        }
+
+        // Core decision summary (+2d and +3d horizons)
+        val dec2 = accMap[2]!!
+        val dec3 = accMap[3]!!
+        val decEval = dec2.evalCount + dec3.evalCount
+        val decDirEval = dec2.dirEval + dec3.dirEval
+        val decDirHits = dec2.dirHits + dec3.dirHits
+        val decAbsErr = dec2.absErrSum + dec3.absErrSum
+        val decHitRate = if (decDirEval > 0) (decDirHits.toDouble() / decDirEval.toDouble()) * 100.0 else 0.0
+        val decMae = if (decEval > 0) decAbsErr / decEval.toDouble() else 0.0
+
+        val allSortedEntries = entriesList
+            .sortedWith(compareByDescending<LiveEvalEntry> { it.targetDateIso }.thenBy { it.horizonDays })
+        val sortedEntries = if (maxEntries < allSortedEntries.size) {
+            allSortedEntries.take(maxEntries)
+        } else {
+            allSortedEntries
+        }
+
+        return LiveTrackingReport(
+            trackedDays = trackedDays,
+            targetDays = safeWindow,
+            minDecisionDays = 14,
+            firstRecordDateIso = sortedDates.firstOrNull()?.toString(),
+            lastRecordDateIso = sortedDates.lastOrNull()?.toString(),
+            decisionEvaluatedCount = decEval,
+            decisionDirectionEvaluated = decDirEval,
+            decisionDirectionHits = decDirHits,
+            decisionHitRatePct = decHitRate,
+            decisionMaeEurL = decMae,
+            pendingCount = pendingCount,
+            horizonMetrics = horizonMetrics,
+            recentEntries = sortedEntries
         )
+    }
+
+    fun evaluateAndScore(
+        context: Context,
+        retailRaw: TreeMap<LocalDate, Double>
+    ): LiveScorecard? {
+        if (retailRaw.isEmpty()) return null
+        val report = evaluateDetailedReport(context, retailRaw)
+        if (report.decisionEvaluatedCount == 0 && report.trackedDays == 0) return null
+        if (report.decisionEvaluatedCount == 0) {
+            return LiveScorecard(
+                evaluatedCount = 0,
+                directionHits = 0,
+                hitRatePct = 0.0,
+                realizedMaeEurL = 0.0,
+                directionEvaluated = 0,
+                trackedDays = report.trackedDays,
+                targetWindowDays = report.targetDays
+            )
+        }
+        return LiveScorecard(
+            evaluatedCount = report.decisionEvaluatedCount,
+            directionHits = report.decisionDirectionHits,
+            hitRatePct = report.decisionHitRatePct,
+            realizedMaeEurL = report.decisionMaeEurL,
+            directionEvaluated = report.decisionDirectionEvaluated,
+            trackedDays = report.trackedDays,
+            targetWindowDays = report.targetDays
+        )
+    }
+
+    fun buildShareableReportText(
+        report: LiveTrackingReport,
+        tankLiters: Double,
+        isBacktest: Boolean = false
+    ): String {
+        val sb = StringBuilder()
+        if (isBacktest) {
+            sb.appendLine("FuelSense GR · BACKTEST ${report.targetDays} ΗΜΕΡΩΝ (Αναδρομικός έλεγχος out-of-sample · ${report.trackedDays} μέρες)")
+        } else {
+            sb.appendLine("FuelSense GR · LIVE ΕΛΕΓΧΟΣ (Πραγματικές καταγραφές · ${report.trackedDays}/${report.targetDays} ημέρες)")
+        }
+        if (report.firstRecordDateIso != null && report.lastRecordDateIso != null) {
+            sb.appendLine("Περίοδος: ${report.firstRecordDateIso} έως ${report.lastRecordDateIso}")
+        }
+        if (report.decisionEvaluatedCount > 0) {
+            val tankErr = report.decisionMaeEurL * tankLiters
+            sb.appendLine(
+                String.format(
+                    Locale.US,
+                    "Σύνοψη (+2μ/+3μ): %d αξιολογήσεις · Φορά: %.1f%% (%d/%d) · MAE: ±%.4f €/L (±%.2f€ στα %dL)",
+                    report.decisionEvaluatedCount,
+                    report.decisionHitRatePct,
+                    report.decisionDirectionHits,
+                    report.decisionDirectionEvaluated,
+                    report.decisionMaeEurL,
+                    tankErr,
+                    tankLiters.toInt()
+                )
+            )
+        } else {
+            sb.appendLine("Αναμένουν επιβεβαίωση: ${report.pendingCount} προβλέψεις.")
+        }
+        val metricLabel = if (isBacktest) "MAE 30μ" else "Live MAE"
+        val baselineLabel = if (isBacktest) "2ετία" else "Backtest"
+        sb.appendLine("Ανά ορίζοντα:")
+        report.horizonMetrics.forEach { hm ->
+            if (hm.evaluatedCount > 0) {
+                sb.appendLine(
+                    String.format(
+                        Locale.US,
+                        "  +%dμ: N=%d · Φορά=%.1f%% (%d/%d) · %s=±%.4f vs %s ±%.4f €/L",
+                        hm.horizonDays,
+                        hm.evaluatedCount,
+                        hm.hitRatePct,
+                        hm.directionHits,
+                        hm.directionEvaluated,
+                        metricLabel,
+                        hm.realizedMaeEurL,
+                        baselineLabel,
+                        hm.backtestMaeEurL
+                    )
+                )
+            } else {
+                sb.appendLine("  +${hm.horizonDays}μ: 0 αξιολογήσεις ακόμα")
+            }
+        }
+        if (report.recentEntries.isNotEmpty()) {
+            sb.appendLine("Αξιολογήσεις (τελευταίες ${minOf(report.recentEntries.size, 24)} από ${report.recentEntries.size}):")
+            val shortFmt = DateTimeFormatter.ofPattern("dd/MM")
+            report.recentEntries.take(24).forEach { e ->
+                val refLbl = runCatching { LocalDate.parse(e.refDateIso).format(shortFmt) }.getOrDefault(e.refDateIso)
+                val hitTxt = when (e.directionHit) {
+                    true -> "OK"
+                    false -> "MISS"
+                    null -> "FLAT"
+                }
+                sb.appendLine(
+                    String.format(
+                        Locale.US,
+                        "  %s (+%dμ): πρόβλ %+.4f vs πραγμ %+.4f (σφάλμα %.4f) [%s]",
+                        refLbl, e.horizonDays, e.predictedDeltaEurL, e.actualDeltaEurL, e.absErrorEurL, hitTxt
+                    )
+                )
+            }
+        }
+        return sb.toString().trimEnd()
     }
 
     private fun loadLogMap(prefs: android.content.SharedPreferences): MutableMap<String, JSONObject> {

@@ -144,6 +144,9 @@ object LocalCacheAndBackupStore {
                         put("directionHits", sc.directionHits)
                         put("hitRatePct", sc.hitRatePct)
                         put("realizedMaeEurL", sc.realizedMaeEurL)
+                        put("directionEvaluated", sc.directionEvaluated)
+                        put("trackedDays", sc.trackedDays)
+                        put("targetWindowDays", sc.targetWindowDays)
                     })
                 }
 
@@ -235,7 +238,10 @@ object LocalCacheAndBackupStore {
                     evaluatedCount = it.getInt("evaluatedCount"),
                     directionHits = it.getInt("directionHits"),
                     hitRatePct = it.getDouble("hitRatePct"),
-                    realizedMaeEurL = it.getDouble("realizedMaeEurL")
+                    realizedMaeEurL = it.getDouble("realizedMaeEurL"),
+                    directionEvaluated = it.optInt("directionEvaluated", 0),
+                    trackedDays = it.optInt("trackedDays", 0),
+                    targetWindowDays = it.optInt("targetWindowDays", 21)
                 )
             }
 

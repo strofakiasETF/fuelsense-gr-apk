@@ -103,7 +103,46 @@ data class LiveScorecard(
     val evaluatedCount: Int,
     val directionHits: Int,
     val hitRatePct: Double,
-    val realizedMaeEurL: Double
+    val realizedMaeEurL: Double,
+    val directionEvaluated: Int = 0,
+    val trackedDays: Int = 0,
+    val targetWindowDays: Int = 21
+)
+
+data class HorizonLiveMetric(
+    val horizonDays: Int,
+    val evaluatedCount: Int,
+    val directionEvaluated: Int,
+    val directionHits: Int,
+    val hitRatePct: Double,
+    val realizedMaeEurL: Double,
+    val backtestMaeEurL: Double
+)
+
+data class LiveEvalEntry(
+    val refDateIso: String,
+    val targetDateIso: String,
+    val horizonDays: Int,
+    val predictedDeltaEurL: Double,
+    val actualDeltaEurL: Double,
+    val absErrorEurL: Double,
+    val directionHit: Boolean?
+)
+
+data class LiveTrackingReport(
+    val trackedDays: Int,
+    val targetDays: Int = 21,
+    val minDecisionDays: Int = 14,
+    val firstRecordDateIso: String?,
+    val lastRecordDateIso: String?,
+    val decisionEvaluatedCount: Int,
+    val decisionDirectionEvaluated: Int,
+    val decisionDirectionHits: Int,
+    val decisionHitRatePct: Double,
+    val decisionMaeEurL: Double,
+    val pendingCount: Int,
+    val horizonMetrics: List<HorizonLiveMetric>,
+    val recentEntries: List<LiveEvalEntry>
 )
 
 data class HorizonForecast(

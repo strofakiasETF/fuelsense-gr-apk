@@ -203,6 +203,7 @@ fun FuelSenseApp(
     var isLoading by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showLiveTrackingDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
     var editingStation by remember { mutableStateOf<LiveStationQuote?>(null) }
@@ -560,7 +561,8 @@ fun FuelSenseApp(
                         forecast?.let { fc ->
                             ForecastGlassCard(
                                 f = fc,
-                                isSimpleMode = isSimpleMode
+                                isSimpleMode = isSimpleMode,
+                                onOpenLiveTracking = { showLiveTrackingDialog = true }
                             )
                         }
                     }
@@ -672,36 +674,72 @@ fun FuelSenseApp(
                 }
 
                 item {
-                    Surface(
+                    val trackedDaysBadge = forecast?.liveScorecard?.trackedDays ?: 0
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showInfoDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        color = GlassCard,
-                        border = BorderStroke(1.dp, GlassBorder)
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
+                        Surface(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(1.1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showLiveTrackingDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = GlassCard,
+                            border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.45f))
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = "Πληροφορίες",
-                                tint = AccentBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Info · Πώς δουλεύει & Συντομογραφίες",
-                                color = TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Live Έλεγχος ($trackedDaysBadge/21μ)",
+                                    color = AccentBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showInfoDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = GlassCard,
+                            border = BorderStroke(1.dp, GlassBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = "Πληροφορίες",
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Info & Οδηγός",
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -766,8 +804,21 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.22.0",
+            versionLabel = "v2.24.0",
             onDismiss = { showInfoDialog = false }
+        )
+    }
+
+    if (showLiveTrackingDialog) {
+        val effTank = if (fillSelection.mode == FillInputMode.EUROS) {
+            val refP = forecast?.latestRetailAvgEur?.takeIf { it > 0.5 } ?: 1.85
+            fillSelection.euros / refP
+        } else {
+            fillSelection.liters
+        }
+        LiveTrackingDialog(
+            tankLiters = effTank,
+            onDismiss = { showLiveTrackingDialog = false }
         )
     }
 
@@ -943,7 +994,8 @@ private fun FillAmountBar(
 @Composable
 private fun ForecastGlassCard(
     f: MarketForecastResult,
-    isSimpleMode: Boolean = false
+    isSimpleMode: Boolean = false,
+    onOpenLiveTracking: () -> Unit = {}
 ) {
     val badgeColor = when (f.overallSignal) {
         ForecastSignal.WAIT -> AccentGreen
@@ -1176,18 +1228,26 @@ private fun ForecastGlassCard(
                         lineHeight = 14.sp
                     )
                     val scorecardText = f.liveScorecard?.let { sc ->
-                        String.format(
-                            Locale.US,
-                            "Live έλεγχος (%d προβλ.): %.0f%% φορά · MAE ±%.3f€/L",
-                            sc.evaluatedCount, sc.hitRatePct, sc.realizedMaeEurL
-                        )
-                    } ?: "Live έλεγχος: καταγραφή σε εξέλιξη (πρώτη μέτρηση σε 2-3 μέρες)"
+                        if (sc.evaluatedCount > 0) {
+                            String.format(
+                                Locale.US,
+                                "Live έλεγχος (%d/%dμ · %d προβλ.): %.0f%% φορά · MAE ±%.3f€/L ›",
+                                sc.trackedDays, sc.targetWindowDays, sc.evaluatedCount, sc.hitRatePct, sc.realizedMaeEurL
+                            )
+                        } else {
+                            "Live έλεγχος (${sc.trackedDays}/${sc.targetWindowDays}μ): καταγραφή σε εξέλιξη ›"
+                        }
+                    } ?: "Live έλεγχος: καταγραφή σε εξέλιξη (πρώτη μέτρηση σε 1–3 μέρες) ›"
 
                     Text(
                         text = "$scorecardText · Μοντέλο ${f.modelVersionLabel} (${f.refDate})",
-                        color = TextSecondary.copy(alpha = 0.85f),
+                        color = AccentBlue.copy(alpha = 0.90f),
                         fontSize = 10.sp,
-                        lineHeight = 13.5.sp
+                        lineHeight = 13.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onOpenLiveTracking() }
+                            .padding(vertical = 2.dp)
                     )
                 }
             }

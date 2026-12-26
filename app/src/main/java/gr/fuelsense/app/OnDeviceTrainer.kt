@@ -48,6 +48,341 @@ object OnDeviceTrainer {
         val coef: DoubleArray
     )
 
+    private data class AlignedDataset(
+        val calDates: List<LocalDate>,
+        val retGross: DoubleArray,
+        val retNet: DoubleArray,
+        val xAll: Array<DoubleArray>,
+        val rollCount: Int
+    )
+
+    @Volatile
+    private var cachedBacktestKey: String? = null
+    @Volatile
+    private var cachedBacktestReport: LiveTrackingReport? = null
+
+    private fun buildAlignedDataset(
+        retailRaw: TreeMap<LocalDate, Double>,
+        brentRaw: TreeMap<LocalDate, Double>,
+        rbobRaw: TreeMap<LocalDate, Double>,
+        fxRaw: TreeMap<LocalDate, Double>
+    ): AlignedDataset? {
+        if (retailRaw.size < 350 || brentRaw.size < 250 || rbobRaw.size < 250 || fxRaw.size < 250) {
+            return null
+        }
+
+        // 1. Trading-day alignment with forward-fill
+        val allTd = sortedSetOf<LocalDate>().apply {
+            addAll(brentRaw.keys)
+            addAll(rbobRaw.keys)
+            addAll(fxRaw.keys)
+        }
+        val tdDates = mutableListOf<LocalDate>()
+        val tdBrentUsd = mutableListOf<Double>()
+        val tdRbobUsd = mutableListOf<Double>()
+        val tdFx = mutableListOf<Double>()
+
+        var lastB: Double? = null
+        var lastR: Double? = null
+        var lastFx: Double? = null
+        for (d in allTd) {
+            brentRaw[d]?.let { lastB = it }
+            rbobRaw[d]?.let { lastR = it }
+            fxRaw[d]?.let { lastFx = it }
+            if (lastB != null && lastR != null && lastFx != null) {
+                tdDates.add(d)
+                tdBrentUsd.add(lastB!!)
+                tdRbobUsd.add(lastR!!)
+                tdFx.add(lastFx!!)
+            }
+        }
+        if (tdDates.size < 250) return null
+
+        // 2. Futures rollover back-adjustment (identical to ForecastEngine & retrain_model.py)
+        val rollCount = cleanFuturesRolloversInPlace(tdDates, tdBrentUsd, tdRbobUsd)
+
+        val tdBrentEur = DoubleArray(tdDates.size) { i -> tdBrentUsd[i] / (158.987 * tdFx[i]) }
+        val tdRbobEur = DoubleArray(tdDates.size) { i -> tdRbobUsd[i] / (3.78541 * tdFx[i]) }
+
+        val tdMap = TreeMap<LocalDate, DoubleArray>() // [b4, r4, m4, fx, crack]
+        for (i in 3 until tdDates.size) {
+            val b4 = (tdBrentEur[i] + tdBrentEur[i - 1] + tdBrentEur[i - 2] + tdBrentEur[i - 3]) / 4.0
+            val r4 = (tdRbobEur[i] + tdRbobEur[i - 1] + tdRbobEur[i - 2] + tdRbobEur[i - 3]) / 4.0
+            val m4 = 0.65 * r4 + 0.35 * b4
+            val crack = tdRbobEur[i] - tdBrentEur[i]
+            tdMap[tdDates[i]] = doubleArrayOf(b4, r4, m4, tdFx[i], crack)
+        }
+        if (tdMap.isEmpty()) return null
+
+        // 3. Calendar-day alignment over the last 2 years
+        val rLast = retailRaw.lastKey()
+        val tLast = tdMap.lastKey()
+        val endDate = if (rLast.isBefore(tLast)) rLast else tLast
+        val rFirst = retailRaw.firstKey()
+        val tFirst = tdMap.firstKey()
+        val earliestCommon = if (rFirst.isAfter(tFirst)) rFirst else tFirst
+        val twoYearFloor = endDate.minusDays(MAX_CALENDAR_DAYS)
+        val startDate = if (earliestCommon.isAfter(twoYearFloor)) earliestCommon else twoYearFloor
+
+        val calDates = mutableListOf<LocalDate>()
+        val retGrossList = mutableListOf<Double>()
+        val b4List = mutableListOf<Double>()
+        val r4List = mutableListOf<Double>()
+        val m4List = mutableListOf<Double>()
+        val fxList = mutableListOf<Double>()
+        val crList = mutableListOf<Double>()
+
+        var curRet = retailRaw.floorEntry(startDate)?.value ?: retailRaw.firstEntry().value
+        var curTd = tdMap.floorEntry(startDate)?.value ?: tdMap.firstEntry().value
+
+        var d = startDate
+        while (!d.isAfter(endDate)) {
+            retailRaw[d]?.let { curRet = it }
+            tdMap[d]?.let { curTd = it }
+            calDates.add(d)
+            retGrossList.add(curRet)
+            b4List.add(curTd[0])
+            r4List.add(curTd[1])
+            m4List.add(curTd[2])
+            fxList.add(curTd[3])
+            crList.add(curTd[4])
+            d = d.plusDays(1)
+        }
+
+        val n = calDates.size
+        if (n - 185 < 180) return null
+
+        val retGross = retGrossList.toDoubleArray()
+        val retNet = DoubleArray(n) { i -> (retGross[i] / (1.0 + TAX_VAT)) - TAX_EFK_EUR_L }
+        val b4 = b4List.toDoubleArray()
+        val r4 = r4List.toDoubleArray()
+        val m4 = m4List.toDoubleArray()
+        val fx = fxList.toDoubleArray()
+        val cr = crList.toDoubleArray()
+
+        // 4. Rolling 180-day OLS ECM gap on net-of-tax price
+        val ecmGap = DoubleArray(n) { Double.NaN }
+        for (idx in 180 until n) {
+            val beta = solveOls3(b4, r4, retNet, idx - 180, idx)
+            ecmGap[idx] = retNet[idx] - (beta[0] + beta[1] * b4[idx] + beta[2] * r4[idx])
+        }
+
+        // 5. Build 32-feature matrix
+        val p = FEATURE_NAMES.size
+        val xAll = Array(n) { DoubleArray(p) }
+        for (t in 184 until n) {
+            val dow = calDates[t].dayOfWeek
+            val isWknd = if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) 1.0 else 0.0
+            val gapNow = ecmGap[t]
+            val gapPrev3 = ecmGap[t - 3]
+            val row = xAll[t]
+            row[0] = retNet[t] - retNet[t - 1]
+            row[1] = retNet[t] - retNet[t - 3]
+            row[2] = retNet[t] - retNet[t - 7]
+            row[3] = isWknd
+
+            val db1 = b4[t] - b4[t - 1]
+            val db3 = b4[t] - b4[t - 3]
+            val db5 = b4[t] - b4[t - 5]
+            val db7 = b4[t] - b4[t - 7]
+            val db10 = b4[t] - b4[t - 10]
+            row[4] = max(0.0, db1); row[5] = min(0.0, db1)
+            row[6] = max(0.0, db3); row[7] = min(0.0, db3)
+            row[8] = max(0.0, db5); row[9] = min(0.0, db5)
+            row[10] = max(0.0, db7); row[11] = min(0.0, db7)
+            row[12] = max(0.0, db10); row[13] = min(0.0, db10)
+
+            val dr1 = r4[t] - r4[t - 1]
+            val dr3 = r4[t] - r4[t - 3]
+            val dr5 = r4[t] - r4[t - 5]
+            val dr7 = r4[t] - r4[t - 7]
+            val dr10 = r4[t] - r4[t - 10]
+            row[14] = max(0.0, dr1); row[15] = min(0.0, dr1)
+            row[16] = max(0.0, dr3); row[17] = min(0.0, dr3)
+            row[18] = max(0.0, dr5); row[19] = min(0.0, dr5)
+            row[20] = max(0.0, dr7); row[21] = min(0.0, dr7)
+            row[22] = max(0.0, dr10); row[23] = min(0.0, dr10)
+
+            row[24] = max(0.0, gapNow)
+            row[25] = min(0.0, gapNow)
+            row[26] = gapNow - gapPrev3
+            row[27] = fx[t] - fx[t - 5]
+            row[28] = cr[t] - cr[t - 5]
+            row[29] = m4[t] - m4[t - 2]
+            row[30] = m4[t] - m4[t - 4]
+            row[31] = m4[t] - m4[t - 7]
+        }
+
+        return AlignedDataset(calDates, retGross, retNet, xAll, rollCount)
+    }
+
+    /**
+     * Runs a strictly out-of-sample walk-forward backtest over the last [days] calendar days
+     * (default 30 days) for horizons +1, +2, +3, +5 using an explicit embargo of h days so
+     * training rows never observe future retail targets inside the evaluated block.
+     */
+    fun evaluateRecentBacktest(
+        retailRaw: TreeMap<LocalDate, Double>,
+        brentRaw: TreeMap<LocalDate, Double>,
+        rbobRaw: TreeMap<LocalDate, Double>,
+        fxRaw: TreeMap<LocalDate, Double>,
+        days: Int = 30
+    ): LiveTrackingReport? {
+        return runCatching {
+            if (retailRaw.isEmpty() || brentRaw.isEmpty() || rbobRaw.isEmpty() || fxRaw.isEmpty()) {
+                return@runCatching null
+            }
+            val cacheKey = "${retailRaw.lastKey()}|${retailRaw.size}|${brentRaw.lastKey()}|$days"
+            if (cacheKey == cachedBacktestKey) {
+                cachedBacktestReport?.let { return@runCatching it }
+            }
+
+            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw) ?: return@runCatching null
+            val calDates = ds.calDates
+            val retGross = ds.retGross
+            val retNet = ds.retNet
+            val xAll = ds.xAll
+            val n = calDates.size
+            val validStart = 185
+
+            val horizonBaselineMae = mapOf(
+                1 to 0.0021,
+                2 to 0.0040,
+                3 to 0.0062,
+                5 to 0.0116
+            )
+            val horizonAlpha = mapOf(
+                1 to 15.0,
+                2 to 15.0,
+                3 to 50.0,
+                5 to 150.0
+            )
+
+            val horizonsList = listOf(1, 2, 3, 5)
+            val horizonMetrics = mutableListOf<HorizonLiveMetric>()
+            val allEntries = mutableListOf<LiveEvalEntry>()
+            val uniqueRefDates = linkedSetOf<LocalDate>()
+
+            var decEval = 0
+            var decDirEval = 0
+            var decDirHits = 0
+            var decAbsErrSum = 0.0
+
+            for (h in horizonsList) {
+                val idxEnd = n - h
+                val total = idxEnd - validStart
+                if (total < 140) continue
+
+                val xH = Array(total) { i -> xAll[validStart + i] }
+                val yNetH = DoubleArray(total) { i -> retNet[validStart + i + h] - retNet[validStart + i] }
+                val yGrossH = DoubleArray(total) { i -> retGross[validStart + i + h] - retGross[validStart + i] }
+
+                val evalDays = min(days, total - 100).coerceAtLeast(7)
+                val splitStart = total - evalDays
+                val step = 15
+                val alpha = horizonAlpha[h] ?: 50.0
+                val maxBound = 0.035 * sqrt(h.toDouble())
+
+                var evalCount = 0
+                var dirEval = 0
+                var dirHits = 0
+                var absErrSum = 0.0
+
+                var offset = 0
+                while (offset < evalDays) {
+                    val teStart = splitStart + offset
+                    val teEnd = min(teStart + step, total)
+                    // Strict embargo: exclude any training sample whose target date >= teStart
+                    val trEnd = (teStart - h).coerceAtLeast(80)
+                    val fit = fitHuberRidge(xH, yNetH, trEnd, alpha, nIter = 8) ?: break
+
+                    for (k in teStart until teEnd) {
+                        val predGross = (predictSingle(xH[k], fit) * (1.0 + TAX_VAT)).coerceIn(-maxBound, maxBound)
+                        if (!predGross.isFinite()) continue
+                        val actualGross = yGrossH[k]
+                        val absErr = abs(actualGross - predGross)
+                        evalCount++
+                        absErrSum += absErr
+
+                        val dirHit: Boolean? = if (abs(actualGross) >= 0.002 || abs(predGross) >= 0.002) {
+                            dirEval++
+                            val hit = sign(actualGross) == sign(predGross)
+                            if (hit) dirHits++
+                            hit
+                        } else {
+                            null
+                        }
+
+                        val refDate = calDates[validStart + k]
+                        val targetDate = calDates[validStart + k + h]
+                        uniqueRefDates.add(refDate)
+                        allEntries.add(
+                            LiveEvalEntry(
+                                refDateIso = refDate.toString(),
+                                targetDateIso = targetDate.toString(),
+                                horizonDays = h,
+                                predictedDeltaEurL = predGross,
+                                actualDeltaEurL = actualGross,
+                                absErrorEurL = absErr,
+                                directionHit = dirHit
+                            )
+                        )
+                    }
+                    offset += step
+                }
+
+                val hitRate = if (dirEval > 0) (dirHits.toDouble() / dirEval.toDouble()) * 100.0 else 0.0
+                val mae = if (evalCount > 0) absErrSum / evalCount.toDouble() else 0.0
+                horizonMetrics.add(
+                    HorizonLiveMetric(
+                        horizonDays = h,
+                        evaluatedCount = evalCount,
+                        directionEvaluated = dirEval,
+                        directionHits = dirHits,
+                        hitRatePct = hitRate,
+                        realizedMaeEurL = mae,
+                        backtestMaeEurL = horizonBaselineMae[h] ?: 0.006
+                    )
+                )
+
+                if (h == 2 || h == 3) {
+                    decEval += evalCount
+                    decDirEval += dirEval
+                    decDirHits += dirHits
+                    decAbsErrSum += absErrSum
+                }
+            }
+
+            if (allEntries.isEmpty()) return@runCatching null
+
+            val sortedDates = uniqueRefDates.sorted()
+            val sortedEntries = allEntries.sortedWith(
+                compareByDescending<LiveEvalEntry> { it.targetDateIso }.thenBy { it.horizonDays }
+            )
+            val decHitRate = if (decDirEval > 0) (decDirHits.toDouble() / decDirEval.toDouble()) * 100.0 else 0.0
+            val decMae = if (decEval > 0) decAbsErrSum / decEval.toDouble() else 0.0
+
+            val report = LiveTrackingReport(
+                trackedDays = sortedDates.size,
+                targetDays = days,
+                minDecisionDays = days,
+                firstRecordDateIso = sortedDates.firstOrNull()?.toString(),
+                lastRecordDateIso = sortedDates.lastOrNull()?.toString(),
+                decisionEvaluatedCount = decEval,
+                decisionDirectionEvaluated = decDirEval,
+                decisionDirectionHits = decDirHits,
+                decisionHitRatePct = decHitRate,
+                decisionMaeEurL = decMae,
+                pendingCount = 0,
+                horizonMetrics = horizonMetrics,
+                recentEntries = sortedEntries
+            )
+            cachedBacktestKey = cacheKey
+            cachedBacktestReport = report
+            report
+        }.getOrNull()
+    }
+
     fun trainModelJson(
         retailRaw: TreeMap<LocalDate, Double>,
         brentRaw: TreeMap<LocalDate, Double>,
@@ -55,152 +390,14 @@ object OnDeviceTrainer {
         fxRaw: TreeMap<LocalDate, Double>
     ): String? {
         return runCatching {
-            if (retailRaw.size < 350 || brentRaw.size < 250 || rbobRaw.size < 250 || fxRaw.size < 250) {
-                return@runCatching null
-            }
-
-            // 1. Trading-day alignment with forward-fill
-            val allTd = sortedSetOf<LocalDate>().apply {
-                addAll(brentRaw.keys)
-                addAll(rbobRaw.keys)
-                addAll(fxRaw.keys)
-            }
-            val tdDates = mutableListOf<LocalDate>()
-            val tdBrentUsd = mutableListOf<Double>()
-            val tdRbobUsd = mutableListOf<Double>()
-            val tdFx = mutableListOf<Double>()
-
-            var lastB: Double? = null
-            var lastR: Double? = null
-            var lastFx: Double? = null
-            for (d in allTd) {
-                brentRaw[d]?.let { lastB = it }
-                rbobRaw[d]?.let { lastR = it }
-                fxRaw[d]?.let { lastFx = it }
-                if (lastB != null && lastR != null && lastFx != null) {
-                    tdDates.add(d)
-                    tdBrentUsd.add(lastB!!)
-                    tdRbobUsd.add(lastR!!)
-                    tdFx.add(lastFx!!)
-                }
-            }
-            if (tdDates.size < 250) return@runCatching null
-
-            // 2. Futures rollover back-adjustment (identical to ForecastEngine & retrain_model.py)
-            val rollCount = cleanFuturesRolloversInPlace(tdDates, tdBrentUsd, tdRbobUsd)
-
-            val tdBrentEur = DoubleArray(tdDates.size) { i -> tdBrentUsd[i] / (158.987 * tdFx[i]) }
-            val tdRbobEur = DoubleArray(tdDates.size) { i -> tdRbobUsd[i] / (3.78541 * tdFx[i]) }
-
-            val tdMap = TreeMap<LocalDate, DoubleArray>() // [b4, r4, m4, fx, crack]
-            for (i in 3 until tdDates.size) {
-                val b4 = (tdBrentEur[i] + tdBrentEur[i - 1] + tdBrentEur[i - 2] + tdBrentEur[i - 3]) / 4.0
-                val r4 = (tdRbobEur[i] + tdRbobEur[i - 1] + tdRbobEur[i - 2] + tdRbobEur[i - 3]) / 4.0
-                val m4 = 0.65 * r4 + 0.35 * b4
-                val crack = tdRbobEur[i] - tdBrentEur[i]
-                tdMap[tdDates[i]] = doubleArrayOf(b4, r4, m4, tdFx[i], crack)
-            }
-            if (tdMap.isEmpty()) return@runCatching null
-
-            // 3. Calendar-day alignment over the last 2 years
-            val rLast = retailRaw.lastKey()
-            val tLast = tdMap.lastKey()
-            val endDate = if (rLast.isBefore(tLast)) rLast else tLast
-            val rFirst = retailRaw.firstKey()
-            val tFirst = tdMap.firstKey()
-            val earliestCommon = if (rFirst.isAfter(tFirst)) rFirst else tFirst
-            val twoYearFloor = endDate.minusDays(MAX_CALENDAR_DAYS)
-            val startDate = if (earliestCommon.isAfter(twoYearFloor)) earliestCommon else twoYearFloor
-
-            val calDates = mutableListOf<LocalDate>()
-            val retGrossList = mutableListOf<Double>()
-            val b4List = mutableListOf<Double>()
-            val r4List = mutableListOf<Double>()
-            val m4List = mutableListOf<Double>()
-            val fxList = mutableListOf<Double>()
-            val crList = mutableListOf<Double>()
-
-            var curRet = retailRaw.floorEntry(startDate)?.value ?: retailRaw.firstEntry().value
-            var curTd = tdMap.floorEntry(startDate)?.value ?: tdMap.firstEntry().value
-
-            var d = startDate
-            while (!d.isAfter(endDate)) {
-                retailRaw[d]?.let { curRet = it }
-                tdMap[d]?.let { curTd = it }
-                calDates.add(d)
-                retGrossList.add(curRet)
-                b4List.add(curTd[0])
-                r4List.add(curTd[1])
-                m4List.add(curTd[2])
-                fxList.add(curTd[3])
-                crList.add(curTd[4])
-                d = d.plusDays(1)
-            }
-
+            val ds = buildAlignedDataset(retailRaw, brentRaw, rbobRaw, fxRaw) ?: return@runCatching null
+            val calDates = ds.calDates
+            val retGross = ds.retGross
+            val retNet = ds.retNet
+            val xAll = ds.xAll
+            val rollCount = ds.rollCount
             val n = calDates.size
             val validStart = 185
-            if (n - validStart < 180) return@runCatching null
-
-            val retGross = retGrossList.toDoubleArray()
-            val retNet = DoubleArray(n) { i -> (retGross[i] / (1.0 + TAX_VAT)) - TAX_EFK_EUR_L }
-            val b4 = b4List.toDoubleArray()
-            val r4 = r4List.toDoubleArray()
-            val m4 = m4List.toDoubleArray()
-            val fx = fxList.toDoubleArray()
-            val cr = crList.toDoubleArray()
-
-            // 4. Rolling 180-day OLS ECM gap on net-of-tax price
-            val ecmGap = DoubleArray(n) { Double.NaN }
-            for (idx in 180 until n) {
-                val beta = solveOls3(b4, r4, retNet, idx - 180, idx)
-                ecmGap[idx] = retNet[idx] - (beta[0] + beta[1] * b4[idx] + beta[2] * r4[idx])
-            }
-
-            // 5. Build 32-feature matrix
-            val p = FEATURE_NAMES.size
-            val xAll = Array(n) { DoubleArray(p) }
-            for (t in 184 until n) {
-                val dow = calDates[t].dayOfWeek
-                val isWknd = if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) 1.0 else 0.0
-                val gapNow = ecmGap[t]
-                val gapPrev3 = ecmGap[t - 3]
-                val row = xAll[t]
-                row[0] = retNet[t] - retNet[t - 1]
-                row[1] = retNet[t] - retNet[t - 3]
-                row[2] = retNet[t] - retNet[t - 7]
-                row[3] = isWknd
-
-                val db1 = b4[t] - b4[t - 1]
-                val db3 = b4[t] - b4[t - 3]
-                val db5 = b4[t] - b4[t - 5]
-                val db7 = b4[t] - b4[t - 7]
-                val db10 = b4[t] - b4[t - 10]
-                row[4] = max(0.0, db1); row[5] = min(0.0, db1)
-                row[6] = max(0.0, db3); row[7] = min(0.0, db3)
-                row[8] = max(0.0, db5); row[9] = min(0.0, db5)
-                row[10] = max(0.0, db7); row[11] = min(0.0, db7)
-                row[12] = max(0.0, db10); row[13] = min(0.0, db10)
-
-                val dr1 = r4[t] - r4[t - 1]
-                val dr3 = r4[t] - r4[t - 3]
-                val dr5 = r4[t] - r4[t - 5]
-                val dr7 = r4[t] - r4[t - 7]
-                val dr10 = r4[t] - r4[t - 10]
-                row[14] = max(0.0, dr1); row[15] = min(0.0, dr1)
-                row[16] = max(0.0, dr3); row[17] = min(0.0, dr3)
-                row[18] = max(0.0, dr5); row[19] = min(0.0, dr5)
-                row[20] = max(0.0, dr7); row[21] = min(0.0, dr7)
-                row[22] = max(0.0, dr10); row[23] = min(0.0, dr10)
-
-                row[24] = max(0.0, gapNow)
-                row[25] = min(0.0, gapNow)
-                row[26] = gapNow - gapPrev3
-                row[27] = fx[t] - fx[t - 5]
-                row[28] = cr[t] - cr[t - 5]
-                row[29] = m4[t] - m4[t - 2]
-                row[30] = m4[t] - m4[t - 4]
-                row[31] = m4[t] - m4[t - 7]
-            }
 
             // 6. Walk-forward validation & final fit for +1, +2, +3, +5, +7, +10d
             val alphas = doubleArrayOf(15.0, 50.0, 150.0)

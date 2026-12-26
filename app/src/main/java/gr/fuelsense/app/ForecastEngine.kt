@@ -1089,15 +1089,19 @@ object ForecastEngine {
                     retailLagDays = retailLagDays
                 )
 
-                // 4. Live Scorecard: record today & evaluate past stored forecasts against latest retailRaw
+                // 4. Live Scorecard: record calendar-aligned TODAY forecast & grade past logs against latest retailRaw
                 ForecastHistoryStore.recordForecast(
                     context = context,
-                    refDate = retailLastDate,
-                    baseRetailEur = curRetailGross,
+                    refDate = todayCalendarDate,
+                    baseRetailEur = todayEstPrice,
                     pred1d = forecasts.firstOrNull { it.horizonDays == 1 }?.deltaEurPerL,
                     pred2d = forecasts.firstOrNull { it.horizonDays == 2 }?.deltaEurPerL,
                     pred3d = forecasts.firstOrNull { it.horizonDays == 3 }?.deltaEurPerL,
-                    pred5d = forecasts.firstOrNull { it.horizonDays == 5 }?.deltaEurPerL
+                    pred5d = forecasts.firstOrNull { it.horizonDays == 5 }?.deltaEurPerL,
+                    anchorDate = retailLastDate,
+                    anchorRetailEur = curRetailGross,
+                    lagDays = retailLagDays,
+                    signalName = decision.signal.name
                 )
                 val liveScorecard = ForecastHistoryStore.evaluateAndScore(context, retailRaw)
 
