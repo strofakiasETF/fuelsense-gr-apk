@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -435,7 +433,7 @@ fun BrandLogoBadge(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.LocalGasStation,
+                        imageVector = AppIcons.LocalGasStation,
                         contentDescription = null,
                         tint = Color(0xFF60A5FA),
                         modifier = Modifier.size((20f * scale).dp)

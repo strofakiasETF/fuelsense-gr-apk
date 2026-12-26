@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -767,7 +766,7 @@ fun FuelSenseApp(
 
     if (showInfoDialog) {
         AppInfoDialog(
-            versionLabel = "v2.21.0",
+            versionLabel = "v2.22.0",
             onDismiss = { showInfoDialog = false }
         )
     }
@@ -1834,7 +1833,7 @@ private fun AddStationDialog(
                         enabled = !searching,
                         border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.6f))
                     ) {
-                        Icon(Icons.Default.MyLocation, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.MyLocation, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("Κοντά μου", color = AccentBlue, fontSize = 13.sp)
                     }

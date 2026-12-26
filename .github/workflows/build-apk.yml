@@ -33,13 +33,14 @@ jobs:
         continue-on-error: true
         run: python3 scripts/test_live_prices.py
 
-      - name: Build FuelSenseGR APK (permanent signature for in-place updates)
+      - name: Build Slim Release FuelSenseGR APK (R8 shrunk, same permanent signature)
         run: |
-          gradle assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FuelSenseGR-v35.apk
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/FuelSenseGR-v36.apk
+          ls -lh app/build/outputs/apk/release/FuelSenseGR-v36.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: FuelSenseGR-v35-APK
-          path: app/build/outputs/apk/debug/FuelSenseGR-v35.apk
+          name: FuelSenseGR-v36-APK
+          path: app/build/outputs/apk/release/FuelSenseGR-v36.apk
