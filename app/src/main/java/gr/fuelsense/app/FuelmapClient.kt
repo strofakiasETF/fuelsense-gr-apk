@@ -131,7 +131,7 @@ object FuelmapClient {
             }
             if (cur != null && cur != version) {
                 tileCache.clear()
-                detailCache.clear()
+                rawDetailCache.clear()
             }
             cachedVersion = version
             cachedVersionAtMs = now
